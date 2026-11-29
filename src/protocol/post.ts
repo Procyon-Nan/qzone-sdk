@@ -1,4 +1,5 @@
 import type { QzoneId } from '../types.js'
+import { QzoneParseError } from '../errors.js'
 import { parseCommentSnapshot } from './comment.js'
 import { extractCreatedAt } from './time.js'
 import type { ProtocolPost } from './types.js'
@@ -72,6 +73,7 @@ export function parseProtocolPost(
     const rawLikeCount = firstValue(raw, ['likeNum', 'likenum', 'like_num'])
     const fallbackKey = computeLikeKey(appId, authorId, id)
     const businessParameters = asRecord(operation.busi_param) ?? {}
+    const batch = appId === 4 ? albumBatch(raw) : undefined
     const authorAvatarUrl = normalizeUrl(
         firstValue(author.user, [
             'avatar',
@@ -99,10 +101,13 @@ export function parseProtocolPost(
         ),
         media: parseMedia(raw, { postId: id, authorId }),
         comments,
-        commentsComplete: source === 'detail' && commentSnapshot.complete,
+        // Album upload comments are verified by the dedicated batch endpoint.
+        commentsComplete:
+            source === 'detail' && appId !== 4 && commentSnapshot.complete,
         commentSnapshotPresent: commentSnapshot.present,
         action: Object.freeze({
             appId,
+            ...(batch ? { albumBatch: batch } : {}),
             currentLikeKey:
                 toText(firstValue(raw, ['curkey', 'curlikekey'])).trim() ||
                 toText(firstValue(common, ['curkey', 'curlikekey'])).trim() ||
@@ -130,6 +135,18 @@ export function mergeProtocolPost(
         listPost.authorId,
         'detail'
     )
+    const listBatch = listPost.action.albumBatch
+    const detailBatch = detailPost.action.albumBatch
+    if (
+        listBatch &&
+        detailBatch &&
+        (listBatch.albumId !== detailBatch.albumId ||
+            listBatch.batchId !== detailBatch.batchId)
+    ) {
+        throw new QzoneParseError('相册详情返回的上传批次与目标不一致', {
+            context: { operation: 'post.detail', endpoint: 'post.detail.h5' }
+        })
+    }
     const detailMedia = parseMedia(raw, {
         postId: listPost.id,
         authorId: listPost.authorId
@@ -137,7 +154,9 @@ export function mergeProtocolPost(
     const common = firstRecord(raw, ['common', 'comm', 'cell_comm', 'cellComm'])
     const operation = firstRecord(raw, ['operation', 'cell_operation'])
     const hasAppId = hasAnyKey(raw, ['appid']) || hasAnyKey(common, ['appid'])
+    const batch = listBatch ?? detailBatch
     const action = Object.freeze({
+        ...(batch ? { albumBatch: batch } : {}),
         appId: hasAppId ? detailPost.action.appId : listPost.action.appId,
         currentLikeKey:
             hasAnyKey(raw, ['curkey', 'curlikekey']) ||
@@ -194,6 +213,25 @@ export function mergeProtocolPost(
             listPost.commentSnapshotPresent,
         action
     })
+}
+
+function albumBatch(raw: ProtocolRecord) {
+    const id = firstRecord(raw, ['id', 'cell_id'])
+    const batchId = toText(id?.subid).trim()
+    if (!batchId || batchId === '0') return undefined
+    const pic = firstRecord(raw, ['pic', 'cell_pic'])
+    const photoData = pic?.picdata
+    const photos = Array.isArray(photoData)
+        ? photoData
+        : asRecord(photoData)?.pic
+    const first = Array.isArray(photos) ? asRecord(photos[0]) : undefined
+    const operation = firstRecord(raw, ['operation', 'cell_operation'])
+    const parameters = asRecord(operation?.busi_param)
+    const albumId = toText(pic?.albumid ?? parameters?.['20']).trim()
+    const photoId = toText(first?.lloc ?? parameters?.['1']).trim()
+    return albumId && photoId
+        ? Object.freeze({ albumId, photoId, batchId })
+        : undefined
 }
 
 export function findPostDetail(

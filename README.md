@@ -219,10 +219,21 @@ const liked = await client.like({ post })
 const unliked = await client.unlike({ post })
 ```
 
-`getPost()` 只执行一次动态详情读取，不提供评论分页。`commentsComplete` 仅在该次
-详情响应同时满足一级评论总数以及每条一级评论的回复数时为 `true`；Feed 评论预览、
-计数缺失或任一回复计数不符时均为 `false`。`commentCount` 只表示一级评论数，
-`comments` 则按响应顺序同时包含一级评论和嵌套回复。
+普通动态的 `getPost()` 根据详情响应中的一级评论总数及回复数判断
+`commentsComplete`；Feed 评论预览、计数缺失或数量不符时为 `false`。
+`commentCount` 表示一级评论数，`comments` 按响应顺序包含一级评论和回复。
+
+对于上传照片或视频后生成的相册动态，SDK 从移动列表保留上传批次信息，读取
+媒体详情后，通过 PC 评论接口每页读取 20 条一级评论及附带回复。一级评论数和
+评论、回复合计数均与接口总数一致时，`commentsComplete` 为 `true`；明确的零评论
+也视为完整。重复页、提前空页、数量变化或回复缺项返回已读取内容并标记不完整，
+请求错误和取消沿用 SDK 错误体系。`listFeeds()` 不额外请求评论。
+
+相册上传动态请将 `listFeeds()` 返回的原始动态对象直接传给 `getPost({ post })`，
+以保留准确的上传批次。同一相册的多个上传批次可以共用动态 ID；缓存中存在多个
+批次时，仅传 `{ authorId, id }` 会返回参数错误。对象复制或 JSON 序列化不会保留
+内部批次关联。缺少批次信息时返回 `commentsComplete: false`。此功能读取上传动态
+下的评论，不接入单张照片评论或整本相册留言；相册评论写入不在本次支持范围。
 
 每个 `QzoneComment` 都可直接传给 `reply()`。`kind` 区分一级评论与回复；
 `threadRoot` 使用 `{ id, authorId }` 标识回复所属的一级评论；`parentId` 仅保留协议

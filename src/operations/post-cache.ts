@@ -1,14 +1,25 @@
 import type { ProtocolFeedPage, ProtocolPost } from '../protocol/types.js'
 import type { QzoneId } from '../types.js'
+import { QzoneValidationError } from '../errors.js'
 
 const MAX_POST_CACHE_ENTRIES = 512
 
 export class PostCache {
     readonly #posts = new Map<string, ProtocolPost>()
-    readonly #references = new Map<string, string>()
+    readonly #references = new Map<string, Set<string>>()
 
-    get(authorId: QzoneId, postId: QzoneId): ProtocolPost | undefined {
-        const identity = this.#references.get(referenceKey(authorId, postId))
+    get(
+        authorId: QzoneId,
+        postId: QzoneId,
+        exactIdentity?: string
+    ): ProtocolPost | undefined {
+        const identities = this.#references.get(referenceKey(authorId, postId))
+        if (!exactIdentity && identities && identities.size > 1) {
+            throw new QzoneValidationError(
+                '动态 ID 对应多个上传批次，请传入 listFeeds 返回的完整动态对象'
+            )
+        }
+        const identity = exactIdentity ?? identities?.values().next().value
         const post = identity ? this.#posts.get(identity) : undefined
         if (identity && post) {
             this.#posts.delete(identity)
@@ -20,19 +31,24 @@ export class PostCache {
     set(post: ProtocolPost): void {
         const identity = postIdentity(post)
         const reference = referenceKey(post.authorId, post.id)
-        const previousIdentity = this.#references.get(reference)
-        if (previousIdentity && previousIdentity !== identity) {
-            this.#posts.delete(previousIdentity)
+        const identities = this.#references.get(reference) ?? new Set<string>()
+        // A type correction replaces the former entry; album batches coexist.
+        for (const previous of identities) {
+            if (this.#posts.get(previous)?.action.appId !== post.action.appId) {
+                this.#posts.delete(previous)
+                identities.delete(previous)
+            }
         }
         this.#posts.delete(identity)
         this.#posts.set(identity, post)
-        this.#references.set(reference, identity)
+        identities.add(identity)
+        this.#references.set(reference, identities)
         this.#prune()
     }
 
     setPage(page: ProtocolFeedPage): void {
         for (const post of page.items) {
-            const current = this.get(post.authorId, post.id)
+            const current = this.get(post.authorId, post.id, postIdentity(post))
             this.set(
                 current?.commentsComplete && !post.commentsComplete
                     ? Object.freeze({
@@ -52,11 +68,10 @@ export class PostCache {
 
     delete(authorId: QzoneId, postId: QzoneId): void {
         const reference = referenceKey(authorId, postId)
-        const identity = this.#references.get(reference)
-        if (identity) {
+        for (const identity of this.#references.get(reference) ?? []) {
             this.#posts.delete(identity)
-            this.#references.delete(reference)
         }
+        this.#references.delete(reference)
     }
 
     clear(): void {
@@ -74,7 +89,9 @@ export class PostCache {
             this.#posts.delete(oldestIdentity)
             if (post) {
                 const reference = referenceKey(post.authorId, post.id)
-                if (this.#references.get(reference) === oldestIdentity) {
+                const identities = this.#references.get(reference)
+                identities?.delete(oldestIdentity)
+                if (!identities?.size) {
                     this.#references.delete(reference)
                 }
             }
@@ -82,8 +99,10 @@ export class PostCache {
     }
 }
 
-export function postIdentity(post: ProtocolPost): string {
-    return `${referenceKey(post.authorId, post.id)}\u0000${post.action.appId}`
+export function postIdentity(
+    post: Pick<ProtocolPost, 'authorId' | 'id' | 'action'>
+): string {
+    return `${referenceKey(post.authorId, post.id)}\u0000${post.action.appId}\u0000${post.action.albumBatch?.batchId ?? ''}`
 }
 
 function referenceKey(authorId: QzoneId, postId: QzoneId): string {

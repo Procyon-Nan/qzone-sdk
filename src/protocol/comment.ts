@@ -317,7 +317,7 @@ function referenceKey(reference: CommentReference): string {
     return `${reference.id}\u0000${reference.authorId}`
 }
 
-function commentKey(comment: QzoneComment): string {
+export function commentKey(comment: QzoneComment): string {
     return [
         comment.kind,
         comment.threadRoot?.id ?? '',

@@ -10,7 +10,7 @@ import {
     parseProtocolPost
 } from '../protocol/post.js'
 import type { ProtocolPost } from '../protocol/types.js'
-import { toPublicPost } from '../protocol/types.js'
+import { albumActionOf, toPublicPost } from '../protocol/types.js'
 import type {
     GetPostOptions,
     PostReference,
@@ -18,7 +18,7 @@ import type {
     QzoneId,
     QzonePost
 } from '../types.js'
-import { PostCache } from './post-cache.js'
+import { PostCache, postIdentity } from './post-cache.js'
 import { QzoneReadApi, shouldFallbackRead } from './read.js'
 
 export class PostOperations {
@@ -31,10 +31,24 @@ export class PostOperations {
     }
 
     async getPost({ post, signal }: GetPostOptions): Promise<QzonePost> {
-        return this.#withVideoUrls(
-            await this.resolvePost(post, signal, true),
-            signal
-        )
+        let detail = await this.resolvePost(post, signal, true)
+        const batch = detail.action.albumBatch
+        if (detail.action.appId === 4 && batch) {
+            const snapshot = await this.#read.albumComments(
+                detail.authorId,
+                batch,
+                signal
+            )
+            detail = Object.freeze({
+                ...detail,
+                comments: snapshot.items,
+                commentCount: snapshot.reportedCount ?? snapshot.rootCount,
+                commentsComplete: snapshot.complete,
+                commentSnapshotPresent: true
+            })
+            this.#cache.set(detail)
+        }
+        return this.#withVideoUrls(detail, signal)
     }
 
     async getPublishedDetail(
@@ -71,7 +85,12 @@ export class PostOperations {
 
     getCachedPost(post: PostTarget): ProtocolPost | undefined {
         const target = normalizePostTarget(post)
-        return this.#cache.get(target.authorId, target.id)
+        const action = albumActionOf(post)
+        return this.#cache.get(
+            target.authorId,
+            target.id,
+            action && postIdentity({ ...target, action })
+        )
     }
 
     async resolvePost(
@@ -79,12 +98,12 @@ export class PostOperations {
         signal?: AbortSignal,
         refresh = false
     ): Promise<ProtocolPost> {
-        const target = normalizePostTarget(post)
-        const cached = this.#cache.get(target.authorId, target.id)
+        const cached = this.getCachedPost(post)
         if (cached && !refresh) {
             return cached
         }
-        const base = cached ?? protocolPostFromTarget(post, target)
+        const base =
+            cached ?? protocolPostFromTarget(post, normalizePostTarget(post))
         const merged = mergeProtocolPost(
             base,
             await this.#readDetail(base, signal)
@@ -208,10 +227,11 @@ function protocolPostFromTarget(
     post: PostTarget,
     target: { readonly id: QzoneId; readonly authorId: QzoneId }
 ): ProtocolPost {
+    const action = albumActionOf(post)
     const base = parseProtocolPost({
         fid: target.id,
         hostuin: target.authorId,
-        ...(isPublicPost(post) && post.share ? { appid: 202 } : {})
+        appid: action?.appId ?? (isPublicPost(post) && post.share ? 202 : 311)
     })
     if (!isPublicPost(post)) {
         return base
@@ -221,6 +241,7 @@ function protocolPostFromTarget(
     }
     return Object.freeze({
         ...base,
+        ...(action ? { action } : {}),
         authorNickname: post.author.nickname,
         ...(post.author.avatarUrl
             ? { authorAvatarUrl: post.author.avatarUrl }

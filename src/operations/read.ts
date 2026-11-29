@@ -8,6 +8,7 @@ import {
 } from '../errors.js'
 import {
     activeFeedsEndpoint,
+    albumCommentsEndpoint,
     videoIndexEndpoint,
     h5DetailEndpoint,
     indexEndpoint,
@@ -21,9 +22,18 @@ import { isVideoPlayer, normalizeRemoteUrl } from '../protocol/media-url.js'
 import { parseFeedPage } from '../protocol/feed.js'
 import { parseIndexPageHtml, parseProfilePageHtml } from '../protocol/page.js'
 import { assertPayloadSuccess } from '../protocol/payload.js'
-import type { ProtocolFeedPage, ProtocolPost } from '../protocol/types.js'
+import type {
+    AlbumBatchTarget,
+    ProtocolFeedPage,
+    ProtocolPost
+} from '../protocol/types.js'
+import { parseAlbumCommentPage } from '../protocol/album-comments.js'
+import {
+    commentKey,
+    type ProtocolCommentSnapshot
+} from '../protocol/comment.js'
 import type { SessionState } from '../session/session.js'
-import type { QzoneId } from '../types.js'
+import type { QzoneComment, QzoneId } from '../types.js'
 import type { FetchTransport } from '../transport/fetch-transport.js'
 import type { TransportRequestOptions } from '../transport/types.js'
 
@@ -270,13 +280,93 @@ export class QzoneReadApi {
                     format: 'json',
                     count: 20,
                     refresh_type: 31,
-                    subid: ''
+                    subid: post.action.albumBatch?.batchId ?? ''
                 },
                 signal
             }
         )
         assertPayloadSuccess(payload, 'post.detail.h5')
         return payload
+    }
+
+    async albumComments(
+        authorId: QzoneId,
+        batch: AlbumBatchTarget,
+        signal?: AbortSignal
+    ): Promise<ProtocolCommentSnapshot> {
+        const endpoint = albumCommentsEndpoint(authorId)
+        const comments = new Map<string, QzoneComment>()
+        let total: number | null = null
+        let combined: number | null = null
+        let rootCount = 0
+        let complete = false
+        for (let start = 0; ; start += 20) {
+            const payload = await this.#transport.requestData(endpoint, {
+                query: {
+                    uin: this.#session.accountId,
+                    hostUin: authorId,
+                    topicId: [
+                        batch.albumId,
+                        batch.photoId,
+                        batch.batchId,
+                        4
+                    ].join('_'),
+                    albumId: batch.albumId,
+                    batchId: batch.batchId,
+                    cmtType: 4,
+                    start,
+                    num: 20,
+                    order: 1,
+                    format: 'jsonp',
+                    plat: 'qzone',
+                    ref: 'photo',
+                    inCharset: 'utf-8',
+                    outCharset: 'utf-8',
+                    need_private_comment: 1
+                },
+                signal
+            })
+            assertPayloadSuccess(payload, endpoint.id)
+            const page = parseAlbumCommentPage(payload)
+            if (start === 0) {
+                total = page.reportedCount
+                combined = page.combined
+            }
+            const previousRoots = rootCount
+            for (const comment of page.items) {
+                const key = commentKey(comment)
+                if (comments.has(key)) continue
+                comments.set(key, comment)
+                if (comment.kind === 'comment') rootCount++
+            }
+            if (
+                total === null ||
+                total !== page.reportedCount ||
+                combined !== page.combined ||
+                page.rowCount !== page.rootCount ||
+                rootCount - previousRoots !== page.rootCount
+            )
+                break
+            if (rootCount === total) {
+                complete =
+                    comments.size === combined ||
+                    (total === 0 && comments.size === 0 && combined === null)
+                break
+            }
+            if (
+                rootCount > total ||
+                page.rowCount < 20 ||
+                rootCount === previousRoots
+            )
+                break
+        }
+        return Object.freeze({
+            items: Object.freeze([...comments.values()]),
+            rootCount,
+            reportedCount: total,
+            complete,
+            present: true
+        })
     }
 
     async ensureToken(

@@ -108,6 +108,15 @@ export function videoIndexEndpoint(author: QzoneId): TransportEndpoint {
     )
 }
 
+export function albumCommentsEndpoint(author: QzoneId): TransportEndpoint {
+    return readEndpoint(
+        'post.comments.album',
+        'https://user.qzone.qq.com/proxy/domain/app.photo.qzone.qq.com/cgi-bin/app/cgi_pcomment_xml_v2',
+        `https://user.qzone.qq.com/${author}`,
+        { origin: 'https://user.qzone.qq.com' }
+    )
+}
+
 export function imageUploadEndpoint(accountId: QzoneId): TransportEndpoint {
     return writeEndpoint(
         'post.image.upload',
