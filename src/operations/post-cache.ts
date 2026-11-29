@@ -102,7 +102,11 @@ export class PostCache {
 export function postIdentity(
     post: Pick<ProtocolPost, 'authorId' | 'id' | 'action'>
 ): string {
-    return `${referenceKey(post.authorId, post.id)}\u0000${post.action.appId}\u0000${post.action.albumBatch?.batchId ?? ''}`
+    const target = post.action.albumComments
+    const albumKey = target
+        ? `${target.albumId}\u0000${target.batchId ? `batch:${target.batchId}` : `video:${target.photoId}`}`
+        : ''
+    return `${referenceKey(post.authorId, post.id)}\u0000${post.action.appId}\u0000${albumKey}`
 }
 
 function referenceKey(authorId: QzoneId, postId: QzoneId): string {

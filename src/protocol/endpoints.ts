@@ -36,8 +36,12 @@ export function profileFeedsEndpoint(userId: QzoneId): TransportEndpoint {
     return readEndpoint(
         'feed.profile.more',
         'https://mobile.qzone.qq.com/get_feeds',
-        `https://user.qzone.qq.com/${userId}`,
-        { userAgent: MOBILE_USER_AGENT, tokenAccountId: userId }
+        'https://h5.qzone.qq.com/',
+        {
+            origin: 'https://h5.qzone.qq.com',
+            userAgent: MOBILE_USER_AGENT,
+            tokenAccountId: userId
+        }
     )
 }
 

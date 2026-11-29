@@ -360,6 +360,12 @@ describe('Feed operations', () => {
             },
             (request) => {
                 expect(request.url).toContain('mobile.qzone.qq.com/get_feeds')
+                expect(request.headers.get('origin')).toBe(
+                    'https://h5.qzone.qq.com'
+                )
+                expect(request.headers.get('referer')).toBe(
+                    'https://h5.qzone.qq.com/'
+                )
                 expect(request.headers.get('user-agent')).toMatch(
                     /Android.*Mobile/
                 )

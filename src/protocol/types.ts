@@ -7,7 +7,7 @@ import type {
 } from '../types.js'
 
 export interface ProtocolPostAction {
-    readonly albumBatch?: AlbumBatchTarget
+    readonly albumComments?: AlbumCommentTarget
     readonly appId: number
     readonly currentLikeKey: string
     readonly unlikeKey: string
@@ -15,13 +15,13 @@ export interface ProtocolPostAction {
     readonly businessParameters: Readonly<Record<string, unknown>>
 }
 
-export interface AlbumBatchTarget {
+export interface AlbumCommentTarget {
     readonly albumId: string
     readonly photoId: string
-    readonly batchId: string
+    readonly batchId?: string
 }
 
-// Public objects retain their exact batch without exposing protocol fields.
+// 为原始公共对象保留评论定位，不对外暴露协议字段。
 const albumReferences = new WeakMap<object, ProtocolPostAction>()
 
 export function albumActionOf(post: object): ProtocolPostAction | undefined {
@@ -81,6 +81,6 @@ export function toPublicPost(post: ProtocolPost): QzonePost {
         comments: Object.freeze([...post.comments]),
         commentsComplete: post.commentsComplete
     })
-    if (post.action.albumBatch) albumReferences.set(result, post.action)
+    if (post.action.albumComments) albumReferences.set(result, post.action)
     return result
 }

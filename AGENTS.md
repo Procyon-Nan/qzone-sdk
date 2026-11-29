@@ -46,7 +46,7 @@ qzone-sdk/
 │   │   ├── verification.ts # 社交写操作的有限只读验证
 │   │   └── write.ts        # 发布、评论、点赞和删除协议请求
 │   ├── protocol/
-│   │   ├── album-comments.ts # PC 相册上传批次评论与回复归一化
+│   │   ├── album-comments.ts # PC 相册动态评论与回复归一化
 │   │   ├── comment.ts      # 评论与嵌套回复归一化
 │   │   ├── endpoints.ts    # Feed、详情与读写端点描述
 │   │   ├── feed.ts         # Feed 容器、列表和分页元数据解析
@@ -95,7 +95,7 @@ qzone-sdk/
 │   │   └── write-queue.spec.ts # 写队列顺序、取消与关闭测试
 │   ├── operations/
 │   │   ├── feed.spec.ts    # 三类 Feed、回退、分页与详情集成测试
-│   │   ├── album-comments.spec.ts # 相册上传批次评论分页、完整性及目标隔离
+│   │   ├── album-comments.spec.ts # 相册批次及视频卡片评论、分页完整性与目标隔离
 │   │   ├── mutation.spec.ts # 评论、点赞、删除和故障语义测试
 │   │   ├── mood-auth.spec.ts # 说说读取鉴权提示及凭据来源测试
 │   │   └── publish.spec.ts # 上传、发布、验证及不确定结果测试

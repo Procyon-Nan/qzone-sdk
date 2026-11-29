@@ -126,6 +126,84 @@ async function setup(rows: ReturnType<typeof album>[], steps: FakeFetchStep[]) {
 }
 
 describe('Album upload comments', () => {
+    it.each([0, 2])(
+        'reads an unbatched video card with %s comments',
+        async (count) => {
+            const { client, listed, fake } = await setup(
+                [album('', true)],
+                [
+                    detail('', true),
+                    page(Array.from({ length: count }, (_, n) => root(n, 1)))
+                ]
+            )
+            try {
+                const post = await client.getPost({ post: listed.items[0]! })
+                expect(post.commentsComplete).toBe(true)
+                expect(post.commentCount).toBe(count)
+                expect(post.comments).toHaveLength(count * 2)
+                expect(post.media).toMatchObject([
+                    { kind: 'video', url: 'https://video.qq.com/detail.mp4' }
+                ])
+                const query = new URL(fake.calls[2]!.url).searchParams
+                expect(Object.fromEntries(query)).toMatchObject({
+                    topicId: 'album_photo-_0_0',
+                    cmtType: '0',
+                    albumId: 'album'
+                })
+                expect(query.has('batchId')).toBe(false)
+                expect(fake.calls.every((c) => c.method === 'GET')).toBe(true)
+            } finally {
+                await client.close()
+            }
+        }
+    )
+
+    it('retains an unbatched video target in another client', async () => {
+        const { client, listed } = await setup([album('', true)], [])
+        const fake = createFakeFetch([
+            profile([]),
+            detail('', true),
+            page([root(1, 1)])
+        ])
+        const other = new QzoneClient({
+            session: { cookies: 'uin=o10001; p_skey=secret' },
+            fetch: fake.fetch
+        })
+        try {
+            expect(
+                (await other.getPost({ post: listed.items[0]! }))
+                    .commentsComplete
+            ).toBe(true)
+            expect(
+                new URL(fake.calls[2]!.url).searchParams.get('cmtType')
+            ).toBe('0')
+        } finally {
+            await client.close()
+            await other.close()
+        }
+    })
+
+    it.each([true, false])(
+        'rejects mismatched video details (subid present=%s)',
+        async (withSubid) => {
+            const wrong = album('', true)
+            wrong.operation.busi_param[1] = 'different-video'
+            const id = withSubid ? wrong.id : { cellid: wrong.id.cellid }
+            const { client, listed, fake } = await setup(
+                [album('', true)],
+                [jsonResponse({ code: 0, data: { ...wrong, id } }), page([])]
+            )
+            try {
+                await expect(
+                    client.getPost({ post: listed.items[0]! })
+                ).rejects.toBeInstanceOf(QzoneParseError)
+                expect(fake.calls).toHaveLength(2)
+            } finally {
+                await client.close()
+            }
+        }
+    )
+
     it('clears cached data while retaining only batch metadata for target resolution', async () => {
         const row = album()
         const protocol = parseProtocolPost(row)
@@ -145,7 +223,9 @@ describe('Album upload comments', () => {
         cache.clear()
         expect(operations.getCachedPost(post)).toBeUndefined()
         const resolved = await operations.resolvePost(post)
-        expect(resolved.action.albumBatch).toEqual(protocol.action.albumBatch)
+        expect(resolved.action.albumComments).toEqual(
+            protocol.action.albumComments
+        )
         expect(resolved.commentsComplete).toBe(false)
         expect(fake.calls.map((call) => new URL(call.url).pathname)).toEqual([
             '/mqzone/profile',
@@ -241,6 +321,29 @@ describe('Album upload comments', () => {
             expect(
                 new URL(fake.calls[2]!.url).searchParams.get('batchId')
             ).toBe('batch-a')
+        } finally {
+            await client.close()
+        }
+    })
+
+    it('keeps the batch scope when video detail only identifies its material', async () => {
+        const video = album('', true)
+        video.operation.busi_param[1] = 'photo-batch-a'
+        const { client, listed, fake } = await setup(
+            [album('batch-a', true)],
+            [jsonResponse({ code: 0, data: video }), page([root(1)])]
+        )
+        try {
+            expect(
+                (await client.getPost({ post: listed.items[0]! }))
+                    .commentsComplete
+            ).toBe(true)
+            expect(
+                Object.fromEntries(new URL(fake.calls[2]!.url).searchParams)
+            ).toMatchObject({
+                cmtType: '4',
+                batchId: 'batch-a'
+            })
         } finally {
             await client.close()
         }

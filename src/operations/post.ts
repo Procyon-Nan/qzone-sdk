@@ -32,11 +32,11 @@ export class PostOperations {
 
     async getPost({ post, signal }: GetPostOptions): Promise<QzonePost> {
         let detail = await this.resolvePost(post, signal, true)
-        const batch = detail.action.albumBatch
-        if (detail.action.appId === 4 && batch) {
+        const target = detail.action.albumComments
+        if (detail.action.appId === 4 && target) {
             const snapshot = await this.#read.albumComments(
                 detail.authorId,
-                batch,
+                target,
                 signal
             )
             detail = Object.freeze({

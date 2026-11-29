@@ -23,7 +23,7 @@ import { parseFeedPage } from '../protocol/feed.js'
 import { parseIndexPageHtml, parseProfilePageHtml } from '../protocol/page.js'
 import { assertPayloadSuccess } from '../protocol/payload.js'
 import type {
-    AlbumBatchTarget,
+    AlbumCommentTarget,
     ProtocolFeedPage,
     ProtocolPost
 } from '../protocol/types.js'
@@ -280,7 +280,7 @@ export class QzoneReadApi {
                     format: 'json',
                     count: 20,
                     refresh_type: 31,
-                    subid: post.action.albumBatch?.batchId ?? ''
+                    subid: post.action.albumComments?.batchId ?? ''
                 },
                 signal
             }
@@ -291,10 +291,11 @@ export class QzoneReadApi {
 
     async albumComments(
         authorId: QzoneId,
-        batch: AlbumBatchTarget,
+        target: AlbumCommentTarget,
         signal?: AbortSignal
     ): Promise<ProtocolCommentSnapshot> {
         const endpoint = albumCommentsEndpoint(authorId)
+        const cmtType = target.batchId ? 4 : 0
         const comments = new Map<string, QzoneComment>()
         let total: number | null = null
         let combined: number | null = null
@@ -306,14 +307,14 @@ export class QzoneReadApi {
                     uin: this.#session.accountId,
                     hostUin: authorId,
                     topicId: [
-                        batch.albumId,
-                        batch.photoId,
-                        batch.batchId,
-                        4
+                        target.albumId,
+                        target.photoId,
+                        target.batchId ?? 0,
+                        cmtType
                     ].join('_'),
-                    albumId: batch.albumId,
-                    batchId: batch.batchId,
-                    cmtType: 4,
+                    albumId: target.albumId,
+                    batchId: target.batchId,
+                    cmtType,
                     start,
                     num: 20,
                     order: 1,
