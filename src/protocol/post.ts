@@ -3,7 +3,7 @@ import { QzoneParseError } from '../errors.js'
 import { parseCommentSnapshot } from './comment.js'
 import { extractCreatedAt } from './time.js'
 import type { ProtocolPost } from './types.js'
-import { parseMedia } from './media.js'
+import { parseMedia, type MediaTarget } from './media.js'
 import { parseShareCard } from './share.js'
 import {
     asRecord,
@@ -41,7 +41,8 @@ const DETAIL_CONTAINER_KEYS = [
 export function parseProtocolPost(
     value: unknown,
     defaultAuthorId: QzoneId = '',
-    source: 'feed' | 'detail' = 'feed'
+    source: 'feed' | 'detail' = 'feed',
+    mediaTarget?: MediaTarget
 ): ProtocolPost {
     const raw = asRecord(value) ?? {}
     const common =
@@ -73,7 +74,8 @@ export function parseProtocolPost(
     const rawLikeCount = firstValue(raw, ['likeNum', 'likenum', 'like_num'])
     const fallbackKey = computeLikeKey(appId, authorId, id)
     const businessParameters = asRecord(operation.busi_param) ?? {}
-    const target = appId === 4 ? albumComments(raw) : undefined
+    const batchId = appId === 4 ? uploadBatchId(raw) : undefined
+    const target = appId === 4 ? albumComments(raw, source, batchId) : undefined
     const authorAvatarUrl = normalizeUrl(
         firstValue(author.user, [
             'avatar',
@@ -99,7 +101,7 @@ export function parseProtocolPost(
                 firstValue(raw, ['isliked', 'liked']) ??
                 markupLiked
         ),
-        media: parseMedia(raw, { postId: id, authorId }),
+        media: parseMedia(raw, mediaTarget ?? { postId: id, authorId }),
         comments,
         // 相册动态的评论由独立接口核对。
         commentsComplete:
@@ -107,6 +109,7 @@ export function parseProtocolPost(
         commentSnapshotPresent: commentSnapshot.present,
         action: Object.freeze({
             appId,
+            batchId,
             ...(target ? { albumComments: target } : {}),
             currentLikeKey:
                 toText(firstValue(raw, ['curkey', 'curlikekey'])).trim() ||
@@ -133,36 +136,44 @@ export function mergeProtocolPost(
     const detailPost = parseProtocolPost(
         { appid: listPost.action.appId, ...raw },
         listPost.authorId,
-        'detail'
+        'detail',
+        { postId: listPost.id, authorId: listPost.authorId }
     )
     const listTarget = listPost.action.albumComments
     // 已知评论目标时，仍须核对未返回 subid 的详情中提供的素材定位。
+    const reportedBatch = detailPost.action.batchId
+    const batchId = listPost.action.batchId ?? reportedBatch
     const detailTarget =
-        detailPost.action.albumComments ??
-        (listTarget ? albumComments(raw, 'detail') : undefined)
+        !listTarget && batchId && !reportedBatch
+            ? albumComments(raw, 'detail', batchId)
+            : detailPost.action.albumComments
+    if (
+        reportedBatch &&
+        (listTarget?.kind === 'video' ||
+            (listPost.action.batchId &&
+                listPost.action.batchId !== reportedBatch))
+    ) {
+        throw new QzoneParseError('相册详情返回的上传批次与动态不一致', {
+            context: { operation: 'post.detail', endpoint: 'post.detail.h5' }
+        })
+    }
     if (
         listTarget &&
         detailTarget &&
         (listTarget.albumId !== detailTarget.albumId ||
-            (detailTarget.kind === 'batch' &&
-                (listTarget.kind !== 'batch' ||
-                    listTarget.batchId !== detailTarget.batchId)) ||
-            (listTarget.kind === 'video' &&
+            (detailTarget.kind === 'video' &&
                 listTarget.photoId !== detailTarget.photoId))
     ) {
         throw new QzoneParseError('相册详情返回的评论目标与动态不一致', {
             context: { operation: 'post.detail', endpoint: 'post.detail.h5' }
         })
     }
-    const detailMedia = parseMedia(raw, {
-        postId: listPost.id,
-        authorId: listPost.authorId
-    })
     const common = firstRecord(raw, ['common', 'comm', 'cell_comm', 'cellComm'])
     const operation = firstRecord(raw, ['operation', 'cell_operation'])
     const hasAppId = hasAnyKey(raw, ['appid']) || hasAnyKey(common, ['appid'])
     const target = listTarget ?? detailTarget
     const action = Object.freeze({
+        batchId,
         ...(target ? { albumComments: target } : {}),
         appId: hasAppId ? detailPost.action.appId : listPost.action.appId,
         currentLikeKey:
@@ -176,12 +187,18 @@ export function mergeProtocolPost(
                 ? detailPost.action.unlikeKey
                 : listPost.action.unlikeKey,
         topicId:
-            hasAppId || extractCreatedAt(raw) !== null
+            hasAppId || detailPost.createdAt !== null
                 ? detailPost.action.topicId
                 : listPost.action.topicId,
-        businessParameters: hasAnyKey(operation, ['busi_param'])
-            ? detailPost.action.businessParameters
-            : listPost.action.businessParameters
+        businessParameters:
+            listPost.action.appId === 4
+                ? Object.freeze({
+                      ...listPost.action.businessParameters,
+                      ...detailPost.action.businessParameters
+                  })
+                : hasAnyKey(operation, ['busi_param'])
+                  ? detailPost.action.businessParameters
+                  : listPost.action.businessParameters
     })
     const useDetailComments =
         detailPost.commentsComplete ||
@@ -212,7 +229,7 @@ export function mergeProtocolPost(
             ? detailPost.commentCount
             : Math.max(detailPost.commentCount, listPost.commentCount),
         liked: hasLiked(raw) ? detailPost.liked : listPost.liked,
-        media: detailMedia.length > 0 ? detailMedia : listPost.media,
+        media: detailPost.media.length ? detailPost.media : listPost.media,
         comments: useDetailComments ? detailPost.comments : listPost.comments,
         commentsComplete: detailPost.commentsComplete,
         commentSnapshotPresent:
@@ -222,16 +239,20 @@ export function mergeProtocolPost(
     })
 }
 
+function uploadBatchId(raw: ProtocolRecord) {
+    const id = toText(firstRecord(raw, ['id', 'cell_id'])?.subid).trim()
+    return id && id !== '0' ? id : undefined
+}
+
 function albumComments(
     raw: ProtocolRecord,
-    source: 'feed' | 'detail' = 'feed'
+    source: 'feed' | 'detail',
+    batchId: string | undefined
 ) {
     const id = firstRecord(raw, ['id', 'cell_id'])
-    const batchId = toText(id?.subid).trim()
     const video = firstRecord(raw, ['video', 'cell_video'])
-    const hasBatch = Boolean(batchId && batchId !== '0')
     if (
-        !hasBatch &&
+        !batchId &&
         (!toText(video?.videoid).trim() ||
             (source === 'feed' && (!id || !Object.hasOwn(id, 'subid'))))
     )
@@ -244,15 +265,17 @@ function albumComments(
     const first = Array.isArray(photos) ? asRecord(photos[0]) : undefined
     const operation = firstRecord(raw, ['operation', 'cell_operation'])
     const parameters = asRecord(operation?.busi_param)
-    const albumId = toText(
-        pic?.albumid ?? video?.albumid ?? parameters?.['20']
-    ).trim()
-    const photoId = toText(
-        first?.lloc ?? video?.lloc ?? parameters?.['1']
-    ).trim()
+    const albumId =
+        toText(pic?.albumid).trim() ||
+        toText(video?.albumid).trim() ||
+        toText(parameters?.['20']).trim()
+    const photoId =
+        toText(first?.lloc).trim() ||
+        toText(video?.lloc).trim() ||
+        toText(parameters?.['1']).trim()
     if (!albumId || !photoId) return undefined
     return Object.freeze(
-        hasBatch
+        batchId
             ? { kind: 'batch' as const, albumId, photoId, batchId }
             : { kind: 'video' as const, albumId, photoId }
     )

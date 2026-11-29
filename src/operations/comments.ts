@@ -7,18 +7,17 @@ import type {
     ListCommentsOptions,
     QzoneComment
 } from '../types.js'
-import { PostOperations } from './post.js'
-import { postIdentity } from './post-cache.js'
+import type { PostOperations } from './post.js'
+import { postIdentity, type ProtocolPost } from '../protocol/types.js'
 import { QzoneReadApi } from './read.js'
 
-const COMMENT_PAGE_SIZE = 20
 const DEFAULT_COMMENT_LIMIT = 50
-const MAX_COMMENT_LIMIT = 100
 
 interface CommentState {
     readonly start: number
     readonly offset: number
     readonly items: readonly QzoneComment[]
+    readonly complete: boolean
     readonly finished: boolean
     readonly rootCount: number
     readonly total: number | null
@@ -29,6 +28,7 @@ const EMPTY_STATE: CommentState = Object.freeze({
     start: 0,
     offset: 0,
     items: Object.freeze([]),
+    complete: false,
     finished: false,
     rootCount: 0,
     total: null,
@@ -59,86 +59,39 @@ export class CommentOperations {
     }: ListCommentsOptions): Promise<CommentPage> {
         const normalizedLimit = normalizeLimit(limit)
         const detail = await this.#posts.resolvePost(post, signal)
-        const target = detail.action.albumComments
-        if (detail.action.appId !== 4 || !target) {
-            throw new QzoneValidationError(
-                '评论分页仅支持具有评论定位的相册动态，其他动态请读取 getPost 返回的评论快照',
-                { context: { operation: 'post.comments' } }
-            )
-        }
         const context = {
             accountId: this.#session.accountId ?? '',
             scope: 'comments' as const,
             targetId: postIdentity(detail)
         }
-        let state = cursor
+        const previous = cursor
             ? this.#cursors.read(cursor, context, normalizedLimit)
             : EMPTY_STATE
-        let complete = state.finished
-        let failed = false
-        while (
-            state.items.length - state.offset < normalizedLimit &&
-            !complete &&
-            !failed
-        ) {
-            const page = await this.#read.albumComments(
-                detail.authorId,
-                target,
-                state.start,
-                signal
-            )
-            const items = [...state.items]
-            let addedRoots = 0
-            for (const comment of page.items) {
-                const key = commentKey(comment)
-                if (items.some((item) => commentKey(item) === key)) continue
-                items.push(comment)
-                if (comment.kind === 'comment') addedRoots++
-            }
-            const total = state.total ?? page.reportedCount
-            const combined = state.combined ?? page.combined
-            const rootCount = state.rootCount + addedRoots
-            failed =
-                total === null ||
-                total !== page.reportedCount ||
-                combined !== page.combined ||
-                rootCount > total ||
-                page.rowCount !== page.rootCount ||
-                addedRoots !== page.rootCount
-            complete =
-                !failed &&
-                rootCount === total &&
-                (items.length === combined ||
-                    (total === 0 && items.length === 0 && combined === null))
-            failed ||= !complete && page.rowCount < COMMENT_PAGE_SIZE
-            state = {
-                start: state.start + COMMENT_PAGE_SIZE,
-                offset: state.offset,
-                items,
-                finished: complete,
-                rootCount,
-                total,
-                combined
-            }
-        }
+        const state = await readPages(
+            this.#read,
+            detail,
+            previous,
+            normalizedLimit,
+            signal
+        )
         const items = state.items.slice(
             state.offset,
             state.offset + normalizedLimit
         )
         const offset = state.offset + items.length
-        complete &&= offset === state.items.length
+        const drained = offset === state.items.length
         return Object.freeze({
             items: Object.freeze(items),
             commentCount: state.total ?? state.rootCount,
-            complete,
+            complete: state.complete && drained,
             nextCursor:
-                !complete && !failed && items.length > 0
+                !drained || !state.finished
                     ? this.#cursors.create(
                           context,
                           {
                               source: 'album-comments',
                               backendCursor: '',
-                              page: state.start / COMMENT_PAGE_SIZE,
+                              page: state.start,
                               beginTime: 0,
                               pageSize: normalizedLimit
                           },
@@ -153,12 +106,97 @@ export class CommentOperations {
     }
 }
 
+export async function readAllAlbumComments(
+    read: QzoneReadApi,
+    post: ProtocolPost,
+    signal?: AbortSignal
+): Promise<ProtocolPost> {
+    const state = await readPages(read, post, EMPTY_STATE, undefined, signal)
+    return Object.freeze({
+        ...post,
+        comments: Object.freeze(state.items),
+        commentCount: state.total ?? state.rootCount,
+        commentsComplete: state.complete,
+        commentSnapshotPresent: true
+    })
+}
+
+async function readPages(
+    read: QzoneReadApi,
+    post: ProtocolPost,
+    state: CommentState,
+    limit: number | undefined,
+    signal?: AbortSignal
+): Promise<CommentState> {
+    const target = post.action.albumComments
+    if (!target)
+        throw new QzoneValidationError('评论分页仅支持具有评论定位的相册动态', {
+            context: { operation: 'post.comments' }
+        })
+    if (
+        state.finished ||
+        (limit !== undefined && state.items.length - state.offset >= limit)
+    )
+        return state
+    const items = [...state.items]
+    const postKey = postIdentity(post)
+    const seen = new Set(items.map(commentKey))
+    while (
+        !state.finished &&
+        (limit === undefined || items.length - state.offset < limit)
+    ) {
+        const remaining =
+            state.total === null ? undefined : state.total - state.rootCount
+        const page = await read.albumComments(
+            post.authorId,
+            target,
+            state.start,
+            limit === undefined
+                ? remaining
+                : Math.min(limit, remaining ?? limit),
+            signal
+        )
+        let addedRoots = 0
+        for (const item of page.items) {
+            const key = commentKey(item)
+            if (seen.has(key)) continue
+            seen.add(key)
+            items.push(Object.freeze({ ...item, postKey }))
+            if (item.kind === 'comment') addedRoots++
+        }
+        const total = state.total ?? page.reportedCount
+        const combined = state.combined ?? page.combined
+        const rootCount = state.rootCount + addedRoots
+        const consistent =
+            total !== null &&
+            total === page.reportedCount &&
+            combined === page.combined &&
+            rootCount <= total &&
+            page.rowCount === page.rootCount &&
+            addedRoots === page.rootCount
+        const complete =
+            consistent &&
+            rootCount === total &&
+            (items.length === combined ||
+                (total === 0 && items.length === 0 && combined === null))
+        state = {
+            offset: state.offset,
+            start: state.start + page.rowCount,
+            rootCount,
+            total,
+            combined,
+            items,
+            complete,
+            finished: !consistent || rootCount === total || addedRoots === 0
+        }
+    }
+    return state
+}
+
 function normalizeLimit(value: number | undefined): number {
     const limit = value ?? DEFAULT_COMMENT_LIMIT
-    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_COMMENT_LIMIT) {
-        throw new QzoneValidationError(
-            `评论列表 limit 必须是 1 到 ${MAX_COMMENT_LIMIT} 的整数`
-        )
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+        throw new QzoneValidationError('评论列表 limit 必须是正安全整数')
     }
     return limit
 }

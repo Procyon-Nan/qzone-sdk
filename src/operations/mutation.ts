@@ -2,7 +2,11 @@ import { QzoneValidationError } from '../errors.js'
 import { serializeReplyDisplayMarker } from '../protocol/comment.js'
 import type { MutationReceipt } from '../protocol/mutation.js'
 import type { ProtocolPost } from '../protocol/types.js'
-import { toPublicPost } from '../protocol/types.js'
+import {
+    postIdentity,
+    toPostReference,
+    toPublicPost
+} from '../protocol/types.js'
 import type { SessionState } from '../session/session.js'
 import type {
     CommentMutationResult,
@@ -64,7 +68,7 @@ export class MutationOperations {
     async comment(options: CommentOptions): Promise<CommentMutationResult> {
         const { post, content, signal } = normalizeCommentOptions(options)
         const target = await resolveMutationPost(this.#references, post, signal)
-        return this.#writeComment(target, post, content, null, signal)
+        return this.#writeComment(target, content, null, signal)
     }
 
     async reply(options: ReplyOptions): Promise<CommentMutationResult> {
@@ -74,8 +78,31 @@ export class MutationOperations {
         let target =
             cached ??
             (await resolveMutationPost(this.#references, post, signal))
+        if (target.action.appId === 4) {
+            if (target.action.albumComments?.kind !== 'batch') {
+                throw new QzoneValidationError(
+                    '当前仅支持回复已定位上传批次的相册评论'
+                )
+            }
+            if (
+                !('postKey' in options.comment) ||
+                options.comment.postKey !== postIdentity(target)
+            ) {
+                throw new QzoneValidationError('请传入此上传批次返回的完整评论')
+            }
+            target = await this.#posts.withComments(target, signal)
+            if (!target.commentsComplete)
+                throw new QzoneValidationError(
+                    '上传批次评论读取不完整，无法核实回复目标'
+                )
+        } else if (
+            'postKey' in options.comment &&
+            options.comment.postKey !== postIdentity(target)
+        ) {
+            throw new QzoneValidationError('评论不属于目标动态')
+        }
         let matches = findComments(target.comments, comment)
-        if (matches.length !== 1 && cached) {
+        if (matches.length !== 1 && cached && target.action.appId !== 4) {
             target = await resolveMutationPost(
                 this.#references,
                 post,
@@ -108,7 +135,6 @@ export class MutationOperations {
         const replyToUser = commentReplyToUser(matched)
         return this.#writeComment(
             target,
-            post,
             content,
             Object.freeze({
                 threadRoot,
@@ -171,24 +197,18 @@ export class MutationOperations {
             fallback = 'unknown'
         }
 
-        if (await verifyDeleted(this.#posts, post)) {
-            this.#posts.deleteCachedPost(post)
-            return postMutationResult(
-                'verified',
-                receipt?.message,
-                postReference(target)
-            )
-        }
+        const reference = toPostReference(target)
+        const deleted = await verifyDeleted(this.#posts, reference)
+        if (deleted) this.#posts.deleteCachedPost(target)
         return postMutationResult(
-            fallback,
+            deleted ? 'verified' : fallback,
             receipt?.message,
-            postReference(target)
+            reference
         )
     }
 
     async #writeComment(
         target: ProtocolPost,
-        post: PostTarget,
         content: string,
         reply: ReplyContext | null,
         signal?: AbortSignal
@@ -216,13 +236,13 @@ export class MutationOperations {
         const comment = await verifyComment(
             this.#session,
             this.#posts,
-            post,
+            toPostReference(target),
             content,
-            reply?.threadRoot ?? null,
             reply?.threadRoot ?? null,
             reply?.replyToUser?.id ?? null,
             receipt?.id ?? null,
-            sentAt
+            sentAt,
+            signal
         )
         if (comment) {
             return commentMutationResult('verified', receipt?.message, comment)
@@ -271,7 +291,7 @@ export class MutationOperations {
         const verified = await verifyLike(
             this.#posts,
             this.#references.feeds,
-            post,
+            toPostReference(current),
             liked
         )
         return verified
@@ -464,11 +484,4 @@ function postMutationResult(
         ...(message ? { message } : {}),
         reference
     })
-}
-
-function postReference(post: ProtocolPost): {
-    readonly id: string
-    readonly authorId: string
-} {
-    return Object.freeze({ id: post.id, authorId: post.authorId })
 }

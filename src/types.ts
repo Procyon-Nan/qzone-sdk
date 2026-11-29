@@ -54,6 +54,8 @@ export type QzoneCommentKind = 'comment' | 'reply'
 
 /** 已归一化的评论或嵌套回复。 */
 export interface QzoneComment {
+    /** 相册评论所属动态的稳定标识。 */
+    readonly postKey?: string
     readonly id: QzoneId
     readonly author: QzoneUser
     readonly content: string
@@ -69,8 +71,10 @@ export interface QzoneComment {
     readonly kind: QzoneCommentKind
 }
 
-/** 不包含 QQ 内部动作参数的动态引用。 */
+/** 可保存为 JSON 的动态引用，key 与 locator 由 SDK 生成。 */
 export interface PostReference {
+    readonly key?: string
+    readonly locator?: string
     readonly id: QzoneId
     readonly authorId: QzoneId
 }
@@ -85,6 +89,7 @@ export interface QzoneShareCard {
 
 /** 已归一化的 QQ 空间动态。 */
 export interface QzonePost extends PostReference {
+    readonly key: string
     readonly author: QzoneUser
     /** 发布者配文；被分享内容位于 share。 */
     readonly content: string
@@ -146,6 +151,8 @@ export type PostTarget = PostReference | QzonePost
 
 /** 动态详情读取参数。 */
 export interface GetPostOptions {
+    /** 按需读取动态评论及回复；省略时只请求详情。 */
+    readonly comments?: 'all'
     /** SDK 返回的动态或只包含公共标识的引用。 */
     readonly post: PostTarget
     /** 取消当前读取的信号。 */
@@ -156,7 +163,7 @@ export interface GetPostOptions {
 export interface ListCommentsOptions {
     /** SDK 返回的动态或只包含公共标识的引用。 */
     readonly post: PostTarget
-    /** 本页最多返回的评论及回复节点数，默认为 50，有效范围为 1–100。 */
+    /** 本页最多返回的评论及回复节点数，默认为 50，接受正安全整数。 */
     readonly limit?: number
     /** 上一页返回的不透明游标，只能在原客户端、动态和 limit 下使用。 */
     readonly cursor?: string

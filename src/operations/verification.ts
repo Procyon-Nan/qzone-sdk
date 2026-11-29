@@ -2,6 +2,8 @@ import { QzoneNotFoundError } from '../errors.js'
 import type { SessionState } from '../session/session.js'
 import type {
     CommentReference,
+    GetPostOptions,
+    PostReference,
     PostTarget,
     QzoneComment,
     QzonePost
@@ -17,11 +19,11 @@ export async function verifyComment(
     posts: PostOperations,
     post: PostTarget,
     content: string,
-    replyTo: CommentReference | null,
     threadRoot: CommentReference | null,
     replyToUserId: string | null,
     receiptId: string | null,
-    sentAt: number
+    sentAt: number,
+    signal?: AbortSignal
 ): Promise<QzoneComment | null> {
     const accountId = session.accountId
     if (!accountId) {
@@ -29,54 +31,56 @@ export async function verifyComment(
     }
     const latestAllowed = Date.now() + COMMENT_MATCH_WINDOW_MS
     const earliestAllowed = sentAt - COMMENT_MATCH_WINDOW_MS
-    const verified = await verifyPost(posts, post, (value) => {
+    const expectedContent = content.trim()
+    const matches = (comment: QzoneComment) => {
+        if (
+            (receiptId !== null && comment.id !== receiptId) ||
+            comment.author.id !== accountId ||
+            comment.content !== expectedContent ||
+            !comment.createdAt
+        ) {
+            return false
+        }
+        if (threadRoot) {
+            if (
+                comment.kind !== 'reply' ||
+                comment.threadRoot?.id !== threadRoot.id ||
+                comment.threadRoot.authorId !== threadRoot.authorId ||
+                (replyToUserId !== null &&
+                    comment.replyToUser?.id !== replyToUserId)
+            ) {
+                return false
+            }
+        } else if (comment.kind !== 'comment') {
+            return false
+        }
+        const createdAt = Date.parse(comment.createdAt)
         return (
-            matchingComments(
-                value,
-                accountId,
-                content,
-                replyTo,
-                threadRoot,
-                replyToUserId,
-                receiptId,
-                earliestAllowed,
-                latestAllowed
-            ).length === 1
+            Number.isFinite(createdAt) &&
+            createdAt >= earliestAllowed &&
+            createdAt <= latestAllowed
         )
-    })
-    if (!verified) {
-        return null
     }
-    return (
-        matchingComments(
-            verified,
-            accountId,
-            content,
-            replyTo,
-            threadRoot,
-            replyToUserId,
-            receiptId,
-            earliestAllowed,
-            latestAllowed
-        )[0] ?? null
-    )
+    return verifyPost(posts, { post, comments: 'all', signal }, (value) => {
+        const found = value.comments.filter(matches)
+        return found.length === 1 ? found[0] : undefined
+    })
 }
 
-export async function verifyPost(
+async function verifyPost<T>(
     posts: PostOperations,
-    post: PostTarget,
-    matches: (post: QzonePost) => boolean
-): Promise<QzonePost | null> {
+    request: GetPostOptions,
+    select: (post: QzonePost) => T | undefined
+): Promise<T | null> {
     for (const delayMs of VERIFICATION_DELAYS_MS) {
         if (delayMs > 0) {
             await wait(delayMs)
         }
         try {
-            const current = await posts.getPost({ post })
-            if (matches(current)) {
-                return current
-            }
+            const match = select(await posts.getPost(request))
+            if (match !== undefined) return match
         } catch {
+            if (request.signal?.aborted) return null
             // Verification never makes an already-sent write retryable.
         }
     }
@@ -86,13 +90,11 @@ export async function verifyPost(
 export async function verifyLike(
     posts: PostOperations,
     feeds: FeedOperations,
-    post: PostTarget,
+    post: PostReference & { readonly key: string },
     liked: boolean
 ): Promise<QzonePost | null> {
-    const detail = await verifyPost(
-        posts,
-        post,
-        (value) => value.liked === liked
+    const detail = await verifyPost(posts, { post }, (value) =>
+        value.liked === liked ? value : undefined
     )
     if (detail) {
         return detail
@@ -102,10 +104,7 @@ export async function verifyLike(
         const page = await feeds.listFeeds({ scope: 'friends', limit: 20 })
         return (
             page.items.find(
-                (value) =>
-                    value.id === post.id &&
-                    value.authorId === post.authorId &&
-                    value.liked === liked
+                (value) => value.key === post.key && value.liked === liked
             ) ?? null
         )
     } catch {
@@ -132,49 +131,6 @@ export async function verifyDeleted(
         }
     }
     return false
-}
-
-function matchingComments(
-    post: QzonePost,
-    accountId: string,
-    content: string,
-    replyTo: CommentReference | null,
-    threadRoot: CommentReference | null,
-    replyToUserId: string | null,
-    receiptId: string | null,
-    earliestAllowed: number,
-    latestAllowed: number
-): readonly QzoneComment[] {
-    return post.comments.filter((comment) => {
-        if (
-            (receiptId !== null && comment.id !== receiptId) ||
-            comment.author.id !== accountId ||
-            comment.content !== content.trim() ||
-            !comment.createdAt
-        ) {
-            return false
-        }
-        if (replyTo) {
-            if (
-                comment.kind !== 'reply' ||
-                (threadRoot !== null &&
-                    (comment.threadRoot?.id !== threadRoot.id ||
-                        comment.threadRoot.authorId !== threadRoot.authorId)) ||
-                (replyToUserId !== null &&
-                    comment.replyToUser?.id !== replyToUserId)
-            ) {
-                return false
-            }
-        } else if (comment.kind !== 'comment') {
-            return false
-        }
-        const createdAt = Date.parse(comment.createdAt)
-        return (
-            Number.isFinite(createdAt) &&
-            createdAt >= earliestAllowed &&
-            createdAt <= latestAllowed
-        )
-    })
 }
 
 function wait(delayMs: number): Promise<void> {

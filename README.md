@@ -219,40 +219,37 @@ const liked = await client.like({ post })
 const unliked = await client.unlike({ post })
 ```
 
-`getPost()` 只读取动态详情，不额外分页补读评论。普通动态根据详情响应中的
-一级评论总数及回复数判断 `commentsComplete`；相册动态的评论由独立接口提供，
-详情中的预览不构成完整评论快照。Feed 评论预览、计数缺失或数量不符时同样为
-`false`。`commentCount` 表示一级评论数，`comments` 按响应顺序包含一级评论和回复。
+默认的 `getPost({ post })` 只请求内容详情，保留响应自带的评论预览。需要同时读取评论和回复时使用：
 
 ```ts
-const comments = await client.listComments({ post, limit: 50 })
-const next = comments.nextCursor
-    ? await client.listComments({
-          post,
-          limit: 50,
-          cursor: comments.nextCursor
-      })
-    : null
+const { key, id, authorId, locator } = post
+const saved = JSON.stringify({ key, id, authorId, locator })
+const detail = await client.getPost({
+    post: JSON.parse(saved),
+    comments: 'all'
+})
 ```
 
-`listComments()` 读取上传照片或视频后生成的相册动态评论。每次调用最多返回
-`limit` 个评论及回复节点，默认 50、上限 100，通过 PC 接口分页读取，直到达到
-节点上限或读取结束。返回的 `items` 是本页节点，`commentCount` 是接口报告的
-一级评论总数，`complete` 表示已返回全部累计节点且总数一致；`nextCursor`
-用于继续读取。已定位的相册动态直接从缓存复用评论目标；只有公共引用或来自
-另一客户端的对象会先解析详情。重复页、提前空页、数量变化或回复缺项会停止
-续页并返回 `nextCursor: null`，请求错误和取消沿用 SDK 错误体系。游标绑定客户端、
-动态和 `limit`，不能跨这些上下文使用。
+`key` 可用于去重和监控。同一相册的两次上传有不同的键，原始 `id` 可以相同。
+请整体保存上述引用字段或完整动态对象；新客户端可以用 JSON 恢复准确的动态。
+`locator` 由 SDK 解释。普通动态仍接受 `{ authorId, id }`；相同 ID 已对应多个批次时需要精确引用。
 
-相册动态请将 `listFeeds()` 返回的原始动态对象直接传给 `getPost()` 或
-`listComments()`，以保留准确的评论目标。同一相册的多个上传批次可以共用动态
-ID；缓存中存在多个批次时，仅传 `{ authorId, id }` 会返回参数错误。对象复制或
-JSON 序列化不会保留内部定位关联。没有批次 ID 的相册视频按卡片对应的相册和
-视频素材主题读取；其他动态直接使用 `getPost()` 返回的评论快照。
-此功能读取动态卡片下的评论，不扫描相册内其他素材或读取整本相册留言；
-相册评论写入不在本次支持范围。
+`comments: 'all'` 对普通动态使用详情快照；相册上传动态按卡片自身的评论主题读取。
+`commentCount` 统计一级评论，`comments` 按协议顺序包含一级评论及楼中楼。
+完整读取的首次相册评论请求省略 `num`。核对服务端总数后，有剩余一级评论才续读，
+按实际收到的行数推进，SDK 不限制累计条数。回复缺项、重复页或数量变化时，
+`commentsComplete` 为 `false`；网络错误、业务错误及取消会抛出。
 
-每个 `QzoneComment` 都可直接传给 `reply()`。`kind` 区分一级评论与回复；
+需要逐页消费相册评论时，可以调用 `listComments({ post, limit, cursor })`。
+`limit` 是每页最多返回的节点数，默认 50，接受正安全整数。游标绑定客户端、动态和页大小，
+`nextCursor` 为空表示读取结束，`complete` 表示累计返回的节点已核对完整。
+
+相册上传批次支持一级评论、回复一级评论和回复楼中楼。回复请传回该批次通过
+`getPost({ post, comments: 'all' })` 或 `listComments()` 取得的完整评论。
+无批次相册视频支持读取和发表一级评论；SDK 在发送回复前返回参数错误。
+真实测试中，QQ 空间网页和 SDK 对该类卡片的回复均收到业务码 `-41031`。
+
+普通动态和已支持的相册上传批次可以把完整的 `QzoneComment` 传给 `reply()`。`kind` 区分一级评论与回复；
 `threadRoot` 使用 `{ id, authorId }` 标识回复所属的一级评论；`parentId` 仅保留协议
 或容器提供的结构父节点。`replyTo` 只在协议能够明确给出实际目标的完整引用时设置，
 不能仅凭位于某个 `replyList` / `list_3` 容器中推断。因此当前 legacy 详情中的回复

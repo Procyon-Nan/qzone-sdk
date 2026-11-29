@@ -97,6 +97,38 @@ describe('Comment pagination', () => {
         expect(new URL(fake.calls[1]!.url).searchParams.get('start')).toBe('20')
     })
 
+    it('accepts a caller page above 100 and follows short server pages by actual row count', async () => {
+        const roots = Array.from({ length: 131 }, (_, i) => root(i + 1))
+        const { comments, fake } = setup([
+            page(roots.slice(0, 7), 131),
+            page(roots.slice(7), 131)
+        ])
+        const result = await comments.listComments({
+            post: PUBLIC_POST,
+            limit: 150
+        })
+        expect(result.items).toHaveLength(131)
+        expect(result.complete).toBe(true)
+        expect(
+            fake.calls.map((c) => {
+                const query = new URL(c.url).searchParams
+                return [query.get('start'), query.get('num')]
+            })
+        ).toEqual([
+            ['0', '150'],
+            ['7', '124']
+        ])
+    })
+
+    it('stops when every root is present but a full server page omits a reply', async () => {
+        const roots = Array.from({ length: 20 }, (_, i) => root(i + 1))
+        const { comments, fake } = setup([page(roots, 20, 21)])
+        const result = await comments.listComments({ post: PUBLIC_POST })
+        expect(result.complete).toBe(false)
+        expect(result.nextCursor).toBeNull()
+        expect(fake.calls).toHaveLength(1)
+    })
+
     it('drains a completed protocol page through bounded public pages', async () => {
         const { comments, fake } = setup([page([root(1, 2)])])
 

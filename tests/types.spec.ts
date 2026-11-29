@@ -4,6 +4,7 @@ import type {
     CommentPage,
     ListCommentsOptions,
     ListFeedsOptions,
+    PostReference,
     MutationOutcome,
     PublishPostOptions,
     QzoneErrorOptions,
@@ -76,7 +77,7 @@ describe('public type contracts', () => {
 
     it('exposes explicit bounded comment pagination', () => {
         expectTypeOf<ListCommentsOptions['post']>().toEqualTypeOf<
-            QzonePost | { readonly id: string; readonly authorId: string }
+            QzonePost | PostReference
         >()
         expectTypeOf<ListCommentsOptions['limit']>().toEqualTypeOf<
             number | undefined

@@ -1,6 +1,7 @@
+import { postIdentity } from '../../src/protocol/types.js'
 import { describe, expect, it } from 'vitest'
 import { QzoneValidationError } from '../../src/index.js'
-import { PostCache, postIdentity } from '../../src/operations/post-cache.js'
+import { PostCache } from '../../src/operations/post-cache.js'
 import type {
     AlbumCommentTarget,
     ProtocolPost
@@ -28,6 +29,7 @@ function post(batch: string): ProtocolPost {
         commentSnapshotPresent: false,
         action: {
             appId: 4,
+            batchId: batch,
             albumComments,
             currentLikeKey: '',
             unlikeKey: '',
@@ -48,6 +50,19 @@ describe('Post cache', () => {
         expect(cache.get('10002', 'album', postIdentity(first))).toBe(first)
         expect(cache.get('10002', 'album', postIdentity(second))).toBe(second)
         expect(() => cache.get('10002', 'album')).toThrow(QzoneValidationError)
+    })
+
+    it('removes only the missing upload batch', () => {
+        const cache = new PostCache()
+        const first = post('batch-a'),
+            second = post('batch-b')
+        cache.set(first)
+        cache.set(second)
+        cache.delete(first)
+        expect(
+            cache.get(first.authorId, first.id, postIdentity(first))
+        ).toBeUndefined()
+        expect(cache.get(second.authorId, second.id)).toBe(second)
     })
 
     it('evicts a complete entry and removes its reference', () => {

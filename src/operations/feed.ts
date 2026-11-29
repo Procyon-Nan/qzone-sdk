@@ -5,10 +5,10 @@ import {
     type FeedCursorPosition
 } from '../internal/cursor.js'
 import type { ProtocolFeedPage, ProtocolPost } from '../protocol/types.js'
-import { toPublicPost } from '../protocol/types.js'
+import { postIdentity, toPublicPost } from '../protocol/types.js'
 import type { SessionState } from '../session/session.js'
 import type { FeedPage, FeedScope, ListFeedsOptions } from '../types.js'
-import { PostCache, postIdentity } from './post-cache.js'
+import { PostCache } from './post-cache.js'
 import { QzoneReadApi, shouldFallbackRead } from './read.js'
 
 const DEFAULT_FEED_LIMIT = 10

@@ -1,3 +1,4 @@
+import { postIdentity } from '../protocol/types.js'
 import type { ProtocolFeedPage, ProtocolPost } from '../protocol/types.js'
 import type { QzoneId } from '../types.js'
 import { QzoneValidationError } from '../errors.js'
@@ -20,7 +21,10 @@ export class PostCache {
             )
         }
         const identity = exactIdentity ?? identities?.values().next().value
-        const post = identity ? this.#posts.get(identity) : undefined
+        const post =
+            identity && identities?.has(identity)
+                ? this.#posts.get(identity)
+                : undefined
         if (identity && post) {
             this.#posts.delete(identity)
             this.#posts.set(identity, post)
@@ -43,7 +47,10 @@ export class PostCache {
         this.#posts.set(identity, post)
         identities.add(identity)
         this.#references.set(reference, identities)
-        this.#prune()
+        if (this.#posts.size > MAX_POST_CACHE_ENTRIES) {
+            const oldest = this.#posts.values().next().value
+            if (oldest) this.delete(oldest)
+        }
     }
 
     setPage(page: ProtocolFeedPage): void {
@@ -66,49 +73,19 @@ export class PostCache {
         }
     }
 
-    delete(authorId: QzoneId, postId: QzoneId): void {
-        const reference = referenceKey(authorId, postId)
-        for (const identity of this.#references.get(reference) ?? []) {
-            this.#posts.delete(identity)
-        }
-        this.#references.delete(reference)
+    delete(post: ProtocolPost): void {
+        const reference = referenceKey(post.authorId, post.id)
+        const identity = postIdentity(post)
+        this.#posts.delete(identity)
+        const identities = this.#references.get(reference)
+        identities?.delete(identity)
+        if (!identities?.size) this.#references.delete(reference)
     }
 
     clear(): void {
         this.#posts.clear()
         this.#references.clear()
     }
-
-    #prune(): void {
-        while (this.#posts.size > MAX_POST_CACHE_ENTRIES) {
-            const oldestIdentity = this.#posts.keys().next().value
-            if (!oldestIdentity) {
-                return
-            }
-            const post = this.#posts.get(oldestIdentity)
-            this.#posts.delete(oldestIdentity)
-            if (post) {
-                const reference = referenceKey(post.authorId, post.id)
-                const identities = this.#references.get(reference)
-                identities?.delete(oldestIdentity)
-                if (!identities?.size) {
-                    this.#references.delete(reference)
-                }
-            }
-        }
-    }
-}
-
-export function postIdentity(
-    post: Pick<ProtocolPost, 'authorId' | 'id'> & {
-        readonly action: Pick<ProtocolPost['action'], 'appId' | 'albumComments'>
-    }
-): string {
-    const target = post.action.albumComments
-    const albumKey = target
-        ? `${target.albumId}\u0000${target.kind === 'batch' ? `batch:${target.batchId}` : `video:${target.photoId}`}`
-        : ''
-    return `${referenceKey(post.authorId, post.id)}\u0000${post.action.appId}\u0000${albumKey}`
 }
 
 function referenceKey(authorId: QzoneId, postId: QzoneId): string {

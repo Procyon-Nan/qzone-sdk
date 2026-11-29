@@ -137,6 +137,18 @@ export function publishPostEndpoint(accountId: QzoneId): TransportEndpoint {
     )
 }
 
+export function albumCommentWriteEndpoint(
+    author: QzoneId,
+    reply: boolean
+): TransportEndpoint {
+    const action = reply ? 'cgi_add_icreply_v2' : 'cgi_add_piccomment_v2'
+    return writeEndpoint(
+        reply ? 'comment.album.reply' : 'comment.album.create',
+        `https://user.qzone.qq.com/proxy/domain/photo.qzone.qq.com/cgi-bin/common/${action}`,
+        author
+    )
+}
+
 export function commentEndpoint(
     authorId: QzoneId,
     postId: QzoneId,

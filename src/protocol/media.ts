@@ -111,7 +111,7 @@ const IMAGE_CHILDREN = new Set<string>([
     ...MARKUP_KEYS
 ])
 
-interface MediaTarget {
+export interface MediaTarget {
     readonly postId: string
     readonly authorId: string
 }

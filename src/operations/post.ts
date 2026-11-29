@@ -1,3 +1,4 @@
+import { readAllAlbumComments } from './comments.js'
 import {
     QzoneNotFoundError,
     QzoneParseError,
@@ -10,7 +11,7 @@ import {
     parseProtocolPost
 } from '../protocol/post.js'
 import type { ProtocolPost } from '../protocol/types.js'
-import { albumCommentTargetOf, toPublicPost } from '../protocol/types.js'
+import { postIdentity, readLocator, toPublicPost } from '../protocol/types.js'
 import type {
     GetPostOptions,
     PostReference,
@@ -18,7 +19,7 @@ import type {
     QzoneId,
     QzonePost
 } from '../types.js'
-import { PostCache, postIdentity } from './post-cache.js'
+import { PostCache } from './post-cache.js'
 import { QzoneReadApi, shouldFallbackRead } from './read.js'
 
 export class PostOperations {
@@ -30,9 +31,26 @@ export class PostOperations {
         this.#cache = cache
     }
 
-    async getPost({ post, signal }: GetPostOptions): Promise<QzonePost> {
+    async getPost({
+        post,
+        comments,
+        signal
+    }: GetPostOptions): Promise<QzonePost> {
         const detail = await this.resolvePost(post, signal, true)
-        return this.#withVideoUrls(detail, signal)
+        const snapshot =
+            comments === 'all'
+                ? await this.withComments(detail, signal)
+                : detail
+        return this.#withVideoUrls(snapshot, signal)
+    }
+
+    async withComments(
+        post: ProtocolPost,
+        signal?: AbortSignal
+    ): Promise<ProtocolPost> {
+        return post.action.albumComments
+            ? readAllAlbumComments(this.#read, post, signal)
+            : post
     }
 
     async getPublishedDetail(
@@ -40,7 +58,7 @@ export class PostOperations {
     ): Promise<ProtocolPost | null> {
         const base =
             this.#cache.get(target.authorId, target.id) ??
-            protocolPostFromTarget(target, target)
+            protocolPostFromTarget(target, normalizePostTarget(target))
         const raw = await this.#readDetail(base)
         const detail = parseProtocolPost(raw, '', 'detail')
         if (detail.id !== target.id || detail.authorId !== target.authorId)
@@ -69,13 +87,7 @@ export class PostOperations {
 
     getCachedPost(post: PostTarget): ProtocolPost | undefined {
         const target = normalizePostTarget(post)
-        const albumComments = albumCommentTargetOf(post)
-        return this.#cache.get(
-            target.authorId,
-            target.id,
-            albumComments &&
-                postIdentity({ ...target, action: { appId: 4, albumComments } })
-        )
+        return this.#cache.get(target.authorId, target.id, post.key)
     }
 
     async resolvePost(
@@ -83,12 +95,12 @@ export class PostOperations {
         signal?: AbortSignal,
         refresh = false
     ): Promise<ProtocolPost> {
-        const cached = this.getCachedPost(post)
+        const target = normalizePostTarget(post)
+        const cached = this.#cache.get(target.authorId, target.id, post.key)
         if (cached && !refresh) {
             return cached
         }
-        const base =
-            cached ?? protocolPostFromTarget(post, normalizePostTarget(post))
+        const base = cached ?? protocolPostFromTarget(post, target)
         const merged = mergeProtocolPost(
             base,
             await this.#readDetail(base, signal)
@@ -113,13 +125,12 @@ export class PostOperations {
         return this.#h5Detail(base, signal)
     }
 
-    deleteCachedPost(post: PostTarget): void {
-        const target = normalizePostTarget(post)
-        this.#cache.delete(target.authorId, target.id)
+    deleteCachedPost(post: ProtocolPost): void {
+        this.#cache.delete(post)
     }
 
     async #legacyDetail(
-        target: { readonly id: QzoneId; readonly authorId: QzoneId },
+        target: ProtocolPost,
         signal?: AbortSignal
     ): Promise<NonNullable<ReturnType<typeof findPostDetail>>> {
         try {
@@ -153,14 +164,11 @@ export class PostOperations {
         }
     }
 
-    #mapDetailError(
-        error: unknown,
-        target: { readonly id: QzoneId; readonly authorId: QzoneId }
-    ): unknown {
+    #mapDetailError(error: unknown, target: ProtocolPost): unknown {
         if (!isNotFoundResponse(error)) {
             return error
         }
-        this.#cache.delete(target.authorId, target.id)
+        this.#cache.delete(target)
         const { endpoint, statusCode, serviceCode, retryCount } =
             error.context ?? {}
         return new QzoneNotFoundError('QQ 空间动态不存在', {
@@ -183,10 +191,7 @@ function isNotFoundResponse(error: unknown): error is QzoneRequestError {
     )
 }
 
-function normalizePostTarget(post: PostTarget): {
-    readonly id: QzoneId
-    readonly authorId: QzoneId
-} {
+function normalizePostTarget(post: PostTarget) {
     if (!post || typeof post !== 'object') {
         throw new QzoneValidationError('动态引用不能为空')
     }
@@ -194,10 +199,16 @@ function normalizePostTarget(post: PostTarget): {
     if (!id) {
         throw new QzoneValidationError('动态 ID 不能为空')
     }
-    return {
-        id,
-        authorId: normalizeAccountId(post.authorId, '动态作者账号')
-    }
+    const authorId = normalizeAccountId(post.authorId, '动态作者账号')
+    const location = readLocator(post)
+    if (
+        location &&
+        postIdentity({ id, authorId, action: location }) !== post.key
+    )
+        throw new QzoneValidationError('动态标识与定位引用不一致')
+    if (isPublicPost(post) && post.author.id !== authorId)
+        throw new QzoneValidationError('动态作者信息与 authorId 不一致')
+    return { id, authorId, location }
 }
 
 function normalizeAccountId(value: unknown, label: string): QzoneId {
@@ -210,23 +221,24 @@ function normalizeAccountId(value: unknown, label: string): QzoneId {
 
 function protocolPostFromTarget(
     post: PostTarget,
-    target: { readonly id: QzoneId; readonly authorId: QzoneId }
+    target: ReturnType<typeof normalizePostTarget>
 ): ProtocolPost {
-    const albumComments = albumCommentTargetOf(post)
-    const base = parseProtocolPost({
+    const { location } = target
+    const parsed = parseProtocolPost({
         fid: target.id,
         hostuin: target.authorId,
-        appid: albumComments ? 4 : isPublicPost(post) && post.share ? 202 : 311
+        appid: location?.appId ?? (isPublicPost(post) && post.share ? 202 : 311)
     })
+    const base = location
+        ? { ...parsed, action: { ...parsed.action, ...location } }
+        : parsed
+    if (!location && post.key !== undefined && postIdentity(base) !== post.key)
+        throw new QzoneValidationError('动态标识与定位引用不一致')
     if (!isPublicPost(post)) {
         return base
     }
-    if (post.author.id !== target.authorId) {
-        throw new QzoneValidationError('动态作者信息与 authorId 不一致')
-    }
     return Object.freeze({
         ...base,
-        ...(albumComments ? { action: { ...base.action, albumComments } } : {}),
         authorNickname: post.author.nickname,
         ...(post.author.avatarUrl
             ? { authorAvatarUrl: post.author.avatarUrl }

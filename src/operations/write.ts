@@ -1,9 +1,11 @@
+import { albumTopic } from '../protocol/types.js'
 import {
     QzoneParseError,
     QzoneRequestError,
     QzoneValidationError
 } from '../errors.js'
 import {
+    albumCommentWriteEndpoint,
     commentEndpoint,
     deletePostEndpoint,
     imageUploadEndpoint,
@@ -148,37 +150,52 @@ export class QzoneWriteApi {
         replyTo?: CommentReference,
         signal?: AbortSignal
     ): Promise<MutationReceipt> {
-        const accountId = this.#requireAccountId()
-        const referer = postReferer(post)
+        const form = {
+            uin: this.#requireAccountId(),
+            hostUin: post.authorId,
+            feedsType: 100,
+            content,
+            inCharset: 'utf-8',
+            outCharset: 'utf-8',
+            plat: 'qzone',
+            source: 'ic',
+            ref: 'feeds',
+            platformid: 50,
+            private: 0,
+            richval: '',
+            richtype: '',
+            ...(replyTo
+                ? { commentId: replyTo.id, commentUin: replyTo.authorId }
+                : {})
+        }
+        if (post.action.appId === 4) {
+            const target = post.action.albumComments
+            if (!target)
+                throw new QzoneValidationError('无法确定相册动态的评论主题')
+            return this.#requestMutation(
+                albumCommentWriteEndpoint(post.authorId, Boolean(replyTo)),
+                {
+                    ...form,
+                    topicId: albumTopic(target),
+                    format: 'json',
+                    paramstr: 1,
+                    isSignIn: '',
+                    qzreferrer: `https://user.qzone.qq.com/${post.authorId}`
+                },
+                signal
+            )
+        }
         return this.#requestMutation(
             commentEndpoint(post.authorId, post.id, Boolean(replyTo)),
             {
+                ...form,
                 topicId: `${post.authorId}_${post.id}__1`,
-                uin: accountId,
-                hostUin: post.authorId,
-                feedsType: 100,
-                inCharset: 'utf-8',
-                outCharset: 'utf-8',
-                plat: 'qzone',
-                source: 'ic',
-                platformid: 50,
                 format: 'fs',
-                ref: 'feeds',
-                content,
-                private: 0,
                 paramstr: replyTo ? 2 : 1,
                 isSignIn: 0,
-                richval: '',
-                richtype: '',
                 appid: post.action.appId,
                 busi_param: JSON.stringify(post.action.businessParameters),
-                qzreferrer: referer,
-                ...(replyTo
-                    ? {
-                          commentId: replyTo.id,
-                          commentUin: replyTo.authorId
-                      }
-                    : {})
+                qzreferrer: postReferer(post)
             },
             signal
         )

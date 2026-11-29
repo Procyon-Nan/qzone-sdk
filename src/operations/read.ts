@@ -1,3 +1,4 @@
+import { albumTopic } from '../protocol/types.js'
 import {
     type QzoneError,
     QzoneAuthError,
@@ -279,10 +280,7 @@ export class QzoneReadApi {
                     format: 'json',
                     count: 20,
                     refresh_type: 31,
-                    subid:
-                        post.action.albumComments?.kind === 'batch'
-                            ? post.action.albumComments.batchId
-                            : ''
+                    subid: post.action.batchId ?? ''
                 },
                 signal
             }
@@ -295,6 +293,7 @@ export class QzoneReadApi {
         authorId: QzoneId,
         target: AlbumCommentTarget,
         start: number,
+        num: number | undefined,
         signal?: AbortSignal
     ): Promise<AlbumCommentPage> {
         const endpoint = albumCommentsEndpoint(authorId)
@@ -303,17 +302,12 @@ export class QzoneReadApi {
             query: {
                 uin: this.#session.accountId,
                 hostUin: authorId,
-                topicId: [
-                    target.albumId,
-                    target.photoId,
-                    target.kind === 'batch' ? target.batchId : 0,
-                    cmtType
-                ].join('_'),
+                topicId: albumTopic(target),
                 albumId: target.albumId,
                 batchId: target.kind === 'batch' ? target.batchId : undefined,
                 cmtType,
                 start,
-                num: 20,
+                num,
                 order: 1,
                 format: 'jsonp',
                 plat: 'qzone',

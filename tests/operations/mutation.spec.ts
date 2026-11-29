@@ -659,7 +659,7 @@ describe('delete own post', () => {
         expect(result).toEqual({
             outcome: 'verified',
             message: 'deleted',
-            reference: ownReference()
+            reference: { ...ownReference(), key: expect.any(String) }
         })
     })
 
@@ -690,7 +690,7 @@ describe('delete own post', () => {
 
         expect(result).toEqual({
             outcome: 'accepted',
-            reference: ownReference()
+            reference: { ...ownReference(), key: expect.any(String) }
         })
     })
 
@@ -712,7 +712,7 @@ describe('delete own post', () => {
         expect(result).toEqual({
             outcome: 'verified',
             message: 'deleted',
-            reference: ownReference()
+            reference: { ...ownReference(), key: expect.any(String) }
         })
     })
 
@@ -731,7 +731,7 @@ describe('delete own post', () => {
 
         expect(result).toEqual({
             outcome: 'verified',
-            reference: ownReference()
+            reference: { ...ownReference(), key: expect.any(String) }
         })
         expect(
             fake.calls.filter((request) => request.method === 'POST')
@@ -756,7 +756,7 @@ describe('delete own post', () => {
 
         expect(result).toEqual({
             outcome: 'unknown',
-            reference: ownReference()
+            reference: { ...ownReference(), key: expect.any(String) }
         })
         expect(
             fake.calls.filter((request) => request.method === 'POST')
