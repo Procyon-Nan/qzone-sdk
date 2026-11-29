@@ -219,21 +219,36 @@ const liked = await client.like({ post })
 const unliked = await client.unlike({ post })
 ```
 
-普通动态的 `getPost()` 根据详情响应中的一级评论总数及回复数判断
-`commentsComplete`；Feed 评论预览、计数缺失或数量不符时为 `false`。
-`commentCount` 表示一级评论数，`comments` 按响应顺序包含一级评论和回复。
+`getPost()` 只读取动态详情，不额外分页补读评论。普通动态根据详情响应中的
+一级评论总数及回复数判断 `commentsComplete`；相册动态的评论由独立接口提供，
+详情中的预览不构成完整评论快照。Feed 评论预览、计数缺失或数量不符时同样为
+`false`。`commentCount` 表示一级评论数，`comments` 按响应顺序包含一级评论和回复。
 
-对于上传照片或视频后生成的相册动态，SDK 从移动列表保留评论定位信息，读取
-媒体详情后，通过 PC 评论接口每页读取 20 条一级评论及附带回复。一级评论数和
-评论、回复合计数均与接口总数一致时，`commentsComplete` 为 `true`；明确的零评论
-也视为完整。重复页、提前空页、数量变化或回复缺项返回已读取内容并标记不完整，
-请求错误和取消沿用 SDK 错误体系。`listFeeds()` 不额外请求评论。
+```ts
+const comments = await client.listComments({ post, limit: 50 })
+const next = comments.nextCursor
+    ? await client.listComments({
+          post,
+          limit: 50,
+          cursor: comments.nextCursor
+      })
+    : null
+```
 
-相册上传动态请将 `listFeeds()` 返回的原始动态对象直接传给 `getPost({ post })`，
-以保留准确的评论目标。同一相册的多个上传批次可以共用动态 ID；缓存中存在多个
-批次时，仅传 `{ authorId, id }` 会返回参数错误。对象复制或 JSON 序列化不会保留
-内部定位关联。上传批次按批次主题读取；没有批次 ID 的相册视频动态，按卡片对应的
-相册、视频素材主题读取。缺少必要定位信息时返回 `commentsComplete: false`。
+`listComments()` 读取上传照片或视频后生成的相册动态评论。每次调用最多返回
+`limit` 个评论及回复节点，默认 50、上限 100，通过 PC 接口分页读取，直到达到
+节点上限或读取结束。返回的 `items` 是本页节点，`commentCount` 是接口报告的
+一级评论总数，`complete` 表示已返回全部累计节点且总数一致；`nextCursor`
+用于继续读取。已定位的相册动态直接从缓存复用评论目标；只有公共引用或来自
+另一客户端的对象会先解析详情。重复页、提前空页、数量变化或回复缺项会停止
+续页并返回 `nextCursor: null`，请求错误和取消沿用 SDK 错误体系。游标绑定客户端、
+动态和 `limit`，不能跨这些上下文使用。
+
+相册动态请将 `listFeeds()` 返回的原始动态对象直接传给 `getPost()` 或
+`listComments()`，以保留准确的评论目标。同一相册的多个上传批次可以共用动态
+ID；缓存中存在多个批次时，仅传 `{ authorId, id }` 会返回参数错误。对象复制或
+JSON 序列化不会保留内部定位关联。没有批次 ID 的相册视频按卡片对应的相册和
+视频素材主题读取；其他动态直接使用 `getPost()` 返回的评论快照。
 此功能读取动态卡片下的评论，不扫描相册内其他素材或读取整本相册留言；
 相册评论写入不在本次支持范围。
 

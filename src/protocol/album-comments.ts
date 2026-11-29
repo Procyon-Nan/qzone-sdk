@@ -1,9 +1,18 @@
 import { QzoneParseError } from '../errors.js'
+import type { QzoneComment } from '../types.js'
 import { parseCommentSnapshot } from './comment.js'
 import { asRecord, asRecords, toInteger, type ProtocolRecord } from './value.js'
 
+export interface AlbumCommentPage {
+    readonly items: readonly QzoneComment[]
+    readonly rootCount: number
+    readonly reportedCount: number | null
+    readonly combined: number | null
+    readonly rowCount: number
+}
+
 /** PC batch totals count root comments separately from comments plus replies. */
-export function parseAlbumCommentPage(value: unknown) {
+export function parseAlbumCommentPage(value: unknown): AlbumCommentPage {
     const data = asRecord(asRecord(value)?.data)
     if (!data) {
         throw new QzoneParseError('相册上传动态评论响应缺少 data', {

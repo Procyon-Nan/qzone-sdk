@@ -10,7 +10,7 @@ import {
     parseProtocolPost
 } from '../protocol/post.js'
 import type { ProtocolPost } from '../protocol/types.js'
-import { albumActionOf, toPublicPost } from '../protocol/types.js'
+import { albumCommentTargetOf, toPublicPost } from '../protocol/types.js'
 import type {
     GetPostOptions,
     PostReference,
@@ -31,23 +31,7 @@ export class PostOperations {
     }
 
     async getPost({ post, signal }: GetPostOptions): Promise<QzonePost> {
-        let detail = await this.resolvePost(post, signal, true)
-        const target = detail.action.albumComments
-        if (detail.action.appId === 4 && target) {
-            const snapshot = await this.#read.albumComments(
-                detail.authorId,
-                target,
-                signal
-            )
-            detail = Object.freeze({
-                ...detail,
-                comments: snapshot.items,
-                commentCount: snapshot.reportedCount ?? snapshot.rootCount,
-                commentsComplete: snapshot.complete,
-                commentSnapshotPresent: true
-            })
-            this.#cache.set(detail)
-        }
+        const detail = await this.resolvePost(post, signal, true)
         return this.#withVideoUrls(detail, signal)
     }
 
@@ -85,11 +69,12 @@ export class PostOperations {
 
     getCachedPost(post: PostTarget): ProtocolPost | undefined {
         const target = normalizePostTarget(post)
-        const action = albumActionOf(post)
+        const albumComments = albumCommentTargetOf(post)
         return this.#cache.get(
             target.authorId,
             target.id,
-            action && postIdentity({ ...target, action })
+            albumComments &&
+                postIdentity({ ...target, action: { appId: 4, albumComments } })
         )
     }
 
@@ -227,11 +212,11 @@ function protocolPostFromTarget(
     post: PostTarget,
     target: { readonly id: QzoneId; readonly authorId: QzoneId }
 ): ProtocolPost {
-    const action = albumActionOf(post)
+    const albumComments = albumCommentTargetOf(post)
     const base = parseProtocolPost({
         fid: target.id,
         hostuin: target.authorId,
-        appid: action?.appId ?? (isPublicPost(post) && post.share ? 202 : 311)
+        appid: albumComments ? 4 : isPublicPost(post) && post.share ? 202 : 311
     })
     if (!isPublicPost(post)) {
         return base
@@ -241,7 +226,7 @@ function protocolPostFromTarget(
     }
     return Object.freeze({
         ...base,
-        ...(action ? { action } : {}),
+        ...(albumComments ? { action: { ...base.action, albumComments } } : {}),
         authorNickname: post.author.nickname,
         ...(post.author.avatarUrl
             ? { authorAvatarUrl: post.author.avatarUrl }

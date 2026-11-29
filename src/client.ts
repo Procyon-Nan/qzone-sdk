@@ -4,6 +4,7 @@ import {
     writeCancelled,
     WriteQueue
 } from './internal/write-queue.js'
+import { CommentOperations } from './operations/comments.js'
 import { FeedOperations } from './operations/feed.js'
 import { MutationOperations } from './operations/mutation.js'
 import { PostCache } from './operations/post-cache.js'
@@ -19,11 +20,13 @@ import { FetchTransport } from './transport/fetch-transport.js'
 import type {
     CommentMutationResult,
     CommentOptions,
+    CommentPage,
     DeleteOwnPostOptions,
     FeedPage,
     GetPostOptions,
     LikeMutationResult,
     LikeOptions,
+    ListCommentsOptions,
     ListFeedsOptions,
     PostMutationResult,
     PublishPostOptions,
@@ -46,6 +49,7 @@ export class QzoneClient {
     readonly #session: SessionState
     readonly #feeds: FeedOperations
     readonly #posts: PostOperations
+    readonly #comments: CommentOperations
     readonly #postCache: PostCache
     readonly #publish: PublishOperations
     readonly #mutations: MutationOperations
@@ -68,6 +72,7 @@ export class QzoneClient {
         this.#postCache = new PostCache()
         this.#feeds = new FeedOperations(this.#session, read, this.#postCache)
         this.#posts = new PostOperations(read, this.#postCache)
+        this.#comments = new CommentOperations(this.#session, read, this.#posts)
         const write = new QzoneWriteApi(this.#session, transport)
         this.#publish = new PublishOperations(
             this.#session,
@@ -91,6 +96,11 @@ export class QzoneClient {
     /** 读取动态详情，并使用同一实例中的缓存补全协议元数据。 */
     getPost(options: GetPostOptions): Promise<QzonePost> {
         return this.#runOpen(() => this.#posts.getPost(options))
+    }
+
+    /** 分页读取相册动态的评论及回复，复用已有定位，不隐式刷新详情。 */
+    listComments(options: ListCommentsOptions): Promise<CommentPage> {
+        return this.#runOpen(() => this.#comments.listComments(options))
     }
 
     /**
@@ -188,6 +198,7 @@ export class QzoneClient {
         }
         this.#session.clear()
         this.#feeds.clear()
+        this.#comments.clear()
         this.#postCache.clear()
     }
 
@@ -206,6 +217,7 @@ export class QzoneClient {
             ]).then(() => {
                 this.#session.close()
                 this.#feeds.clear()
+                this.#comments.clear()
                 this.#postCache.clear()
             })
         }

@@ -35,6 +35,7 @@ qzone-sdk/
 │   │   ├── literal.ts      # 非严格 JavaScript 字面量的受控解析
 │   │   └── write-queue.ts  # 实例级 FIFO 写队列与关闭协调
 │   ├── operations/
+│   │   ├── comments.ts     # 相册评论的有界分页、游标与累计完整性编排
 │   │   ├── feed.ts         # 三类 Feed、分页、回退与去重编排
 │   │   ├── mutation.ts     # 评论、点赞、删除与结果验证编排
 │   │   ├── post-cache.ts   # 内部协议动态的有界引用缓存
@@ -92,14 +93,17 @@ qzone-sdk/
 │   │   └── qzone.e2e.spec.ts # 专用账号全能力顺序验收与安全清理
 │   ├── internal/
 │   │   ├── cursor.spec.ts  # 游标实例及请求上下文隔离测试
+│   │   ├── post-cache.spec.ts # 动态身份、多批次隔离与缓存淘汰测试
 │   │   └── write-queue.spec.ts # 写队列顺序、取消与关闭测试
 │   ├── operations/
 │   │   ├── feed.spec.ts    # 三类 Feed、回退、分页与详情集成测试
-│   │   ├── album-comments.spec.ts # 相册批次及视频卡片评论、分页完整性与目标隔离
+│   │   ├── album-comments.spec.ts # 相册评论定位、跨客户端恢复与目标隔离测试
+│   │   ├── comments.spec.ts  # 评论节点限流、续页、完整性与取消测试
 │   │   ├── mutation.spec.ts # 评论、点赞、删除和故障语义测试
 │   │   ├── mood-auth.spec.ts # 说说读取鉴权提示及凭据来源测试
 │   │   └── publish.spec.ts # 上传、发布、验证及不确定结果测试
 │   ├── protocol/
+│   │   ├── album-comments.spec.ts # 相册评论响应容器、总数与回复归一化测试
 │   │   ├── comment.spec.ts # 评论与嵌套回复解析测试
 │   │   ├── feed.spec.ts    # Feed、动态和公共映射测试
 │   │   ├── html.spec.ts    # HTML 与 qzonetoken 解析测试

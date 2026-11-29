@@ -1,6 +1,8 @@
 import { describe, expectTypeOf, it } from 'vitest'
 
 import type {
+    CommentPage,
+    ListCommentsOptions,
     ListFeedsOptions,
     MutationOutcome,
     PublishPostOptions,
@@ -70,6 +72,23 @@ describe('public type contracts', () => {
             QzoneComment['replyToUser']
         >().toEqualTypeOf<QzoneUser | null>()
         expectTypeOf<QzonePost['commentsComplete']>().toEqualTypeOf<boolean>()
+    })
+
+    it('exposes explicit bounded comment pagination', () => {
+        expectTypeOf<ListCommentsOptions['post']>().toEqualTypeOf<
+            QzonePost | { readonly id: string; readonly authorId: string }
+        >()
+        expectTypeOf<ListCommentsOptions['limit']>().toEqualTypeOf<
+            number | undefined
+        >()
+        expectTypeOf<ListCommentsOptions['cursor']>().toEqualTypeOf<
+            string | undefined
+        >()
+        expectTypeOf<CommentPage['items']>().toEqualTypeOf<
+            readonly QzoneComment[]
+        >()
+        expectTypeOf<CommentPage['complete']>().toEqualTypeOf<boolean>()
+        expectTypeOf<CommentPage['nextCursor']>().toEqualTypeOf<string | null>()
     })
 
     it('limits mutation outcomes to the approved states', () => {

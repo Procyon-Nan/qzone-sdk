@@ -152,6 +152,30 @@ export interface GetPostOptions {
     readonly signal?: AbortSignal
 }
 
+/** 相册动态评论分页参数。 */
+export interface ListCommentsOptions {
+    /** SDK 返回的动态或只包含公共标识的引用。 */
+    readonly post: PostTarget
+    /** 本页最多返回的评论及回复节点数，默认为 50，有效范围为 1–100。 */
+    readonly limit?: number
+    /** 上一页返回的不透明游标，只能在原客户端、动态和 limit 下使用。 */
+    readonly cursor?: string
+    /** 取消当前读取的信号。 */
+    readonly signal?: AbortSignal
+}
+
+/** 一页相册动态评论及累计读取状态。 */
+export interface CommentPage {
+    /** 当前页中按协议顺序去重的评论和回复。 */
+    readonly items: readonly QzoneComment[]
+    /** 接口报告的一级评论总数；未报告时为已读取数量。 */
+    readonly commentCount: number
+    /** 是否已返回接口报告的全部评论及回复并通过完整性校验。 */
+    readonly complete: boolean
+    /** 下一页游标；读取结束或响应异常而停止时为 `null`。 */
+    readonly nextCursor: string | null
+}
+
 /** 发布图片的内存输入；SDK 会在操作入队前复制二进制内容。 */
 export interface PublishImageInput {
     /** 图片二进制；支持 Uint8Array、ArrayBuffer 和 Blob。 */

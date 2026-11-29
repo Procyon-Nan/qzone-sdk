@@ -100,11 +100,13 @@ export class PostCache {
 }
 
 export function postIdentity(
-    post: Pick<ProtocolPost, 'authorId' | 'id' | 'action'>
+    post: Pick<ProtocolPost, 'authorId' | 'id'> & {
+        readonly action: Pick<ProtocolPost['action'], 'appId' | 'albumComments'>
+    }
 ): string {
     const target = post.action.albumComments
     const albumKey = target
-        ? `${target.albumId}\u0000${target.batchId ? `batch:${target.batchId}` : `video:${target.photoId}`}`
+        ? `${target.albumId}\u0000${target.kind === 'batch' ? `batch:${target.batchId}` : `video:${target.photoId}`}`
         : ''
     return `${referenceKey(post.authorId, post.id)}\u0000${post.action.appId}\u0000${albumKey}`
 }

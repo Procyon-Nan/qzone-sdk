@@ -144,9 +144,10 @@ export function mergeProtocolPost(
         listTarget &&
         detailTarget &&
         (listTarget.albumId !== detailTarget.albumId ||
-            (detailTarget.batchId &&
-                listTarget.batchId !== detailTarget.batchId) ||
-            (!listTarget.batchId &&
+            (detailTarget.kind === 'batch' &&
+                (listTarget.kind !== 'batch' ||
+                    listTarget.batchId !== detailTarget.batchId)) ||
+            (listTarget.kind === 'video' &&
                 listTarget.photoId !== detailTarget.photoId))
     ) {
         throw new QzoneParseError('相册详情返回的评论目标与动态不一致', {
@@ -249,9 +250,12 @@ function albumComments(
     const photoId = toText(
         first?.lloc ?? video?.lloc ?? parameters?.['1']
     ).trim()
-    return albumId && photoId
-        ? Object.freeze({ albumId, photoId, ...(hasBatch ? { batchId } : {}) })
-        : undefined
+    if (!albumId || !photoId) return undefined
+    return Object.freeze(
+        hasBatch
+            ? { kind: 'batch' as const, albumId, photoId, batchId }
+            : { kind: 'video' as const, albumId, photoId }
+    )
 }
 
 export function findPostDetail(

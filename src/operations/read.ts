@@ -27,13 +27,12 @@ import type {
     ProtocolFeedPage,
     ProtocolPost
 } from '../protocol/types.js'
-import { parseAlbumCommentPage } from '../protocol/album-comments.js'
 import {
-    commentKey,
-    type ProtocolCommentSnapshot
-} from '../protocol/comment.js'
+    parseAlbumCommentPage,
+    type AlbumCommentPage
+} from '../protocol/album-comments.js'
 import type { SessionState } from '../session/session.js'
-import type { QzoneComment, QzoneId } from '../types.js'
+import type { QzoneId } from '../types.js'
 import type { FetchTransport } from '../transport/fetch-transport.js'
 import type { TransportRequestOptions } from '../transport/types.js'
 
@@ -280,7 +279,10 @@ export class QzoneReadApi {
                     format: 'json',
                     count: 20,
                     refresh_type: 31,
-                    subid: post.action.albumComments?.batchId ?? ''
+                    subid:
+                        post.action.albumComments?.kind === 'batch'
+                            ? post.action.albumComments.batchId
+                            : ''
                 },
                 signal
             }
@@ -292,82 +294,38 @@ export class QzoneReadApi {
     async albumComments(
         authorId: QzoneId,
         target: AlbumCommentTarget,
+        start: number,
         signal?: AbortSignal
-    ): Promise<ProtocolCommentSnapshot> {
+    ): Promise<AlbumCommentPage> {
         const endpoint = albumCommentsEndpoint(authorId)
-        const cmtType = target.batchId ? 4 : 0
-        const comments = new Map<string, QzoneComment>()
-        let total: number | null = null
-        let combined: number | null = null
-        let rootCount = 0
-        let complete = false
-        for (let start = 0; ; start += 20) {
-            const payload = await this.#transport.requestData(endpoint, {
-                query: {
-                    uin: this.#session.accountId,
-                    hostUin: authorId,
-                    topicId: [
-                        target.albumId,
-                        target.photoId,
-                        target.batchId ?? 0,
-                        cmtType
-                    ].join('_'),
-                    albumId: target.albumId,
-                    batchId: target.batchId,
-                    cmtType,
-                    start,
-                    num: 20,
-                    order: 1,
-                    format: 'jsonp',
-                    plat: 'qzone',
-                    ref: 'photo',
-                    inCharset: 'utf-8',
-                    outCharset: 'utf-8',
-                    need_private_comment: 1
-                },
-                signal
-            })
-            assertPayloadSuccess(payload, endpoint.id)
-            const page = parseAlbumCommentPage(payload)
-            if (start === 0) {
-                total = page.reportedCount
-                combined = page.combined
-            }
-            const previousRoots = rootCount
-            for (const comment of page.items) {
-                const key = commentKey(comment)
-                if (comments.has(key)) continue
-                comments.set(key, comment)
-                if (comment.kind === 'comment') rootCount++
-            }
-            if (
-                total === null ||
-                total !== page.reportedCount ||
-                combined !== page.combined ||
-                page.rowCount !== page.rootCount ||
-                rootCount - previousRoots !== page.rootCount
-            )
-                break
-            if (rootCount === total) {
-                complete =
-                    comments.size === combined ||
-                    (total === 0 && comments.size === 0 && combined === null)
-                break
-            }
-            if (
-                rootCount > total ||
-                page.rowCount < 20 ||
-                rootCount === previousRoots
-            )
-                break
-        }
-        return Object.freeze({
-            items: Object.freeze([...comments.values()]),
-            rootCount,
-            reportedCount: total,
-            complete,
-            present: true
+        const cmtType = target.kind === 'batch' ? 4 : 0
+        const payload = await this.#transport.requestData(endpoint, {
+            query: {
+                uin: this.#session.accountId,
+                hostUin: authorId,
+                topicId: [
+                    target.albumId,
+                    target.photoId,
+                    target.kind === 'batch' ? target.batchId : 0,
+                    cmtType
+                ].join('_'),
+                albumId: target.albumId,
+                batchId: target.kind === 'batch' ? target.batchId : undefined,
+                cmtType,
+                start,
+                num: 20,
+                order: 1,
+                format: 'jsonp',
+                plat: 'qzone',
+                ref: 'photo',
+                inCharset: 'utf-8',
+                outCharset: 'utf-8',
+                need_private_comment: 1
+            },
+            signal
         })
+        assertPayloadSuccess(payload, endpoint.id)
+        return parseAlbumCommentPage(payload)
     }
 
     async ensureToken(

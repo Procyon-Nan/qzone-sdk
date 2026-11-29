@@ -19,6 +19,7 @@ export type {
 export type {
     CommentMutationResult,
     CommentOptions,
+    CommentPage,
     CommentReference,
     DeleteOwnPostOptions,
     FeedPage,
@@ -26,6 +27,7 @@ export type {
     GetPostOptions,
     LikeMutationResult,
     LikeOptions,
+    ListCommentsOptions,
     ListFeedsOptions,
     ListFriendsFeedsOptions,
     ListProfileFeedsOptions,

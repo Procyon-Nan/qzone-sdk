@@ -6,7 +6,7 @@ const MAX_CURSOR_ENTRIES = 256
 
 export interface FeedCursorContext {
     readonly accountId: QzoneId
-    readonly scope: FeedScope
+    readonly scope: FeedScope | 'comments'
     readonly targetId: QzoneId
 }
 
@@ -56,13 +56,14 @@ export class FeedCursorStore<T> {
         return encoded
     }
 
-    read(cursor: string, context: FeedCursorContext): T {
+    read(cursor: string, context: FeedCursorContext, pageSize?: number): T {
         const payload = decodePayload(cursor)
         if (
             payload.instanceId !== this.#instanceId ||
             payload.accountId !== context.accountId ||
             payload.scope !== context.scope ||
-            payload.targetId !== context.targetId
+            payload.targetId !== context.targetId ||
+            (pageSize !== undefined && payload.pageSize !== pageSize)
         ) {
             throw invalidCursor()
         }
@@ -122,7 +123,9 @@ function isCursorPayload(value: unknown): value is CursorPayload {
         typeof payload.instanceId === 'string' &&
         typeof payload.entryId === 'string' &&
         typeof payload.accountId === 'string' &&
-        ['self', 'profile', 'friends'].includes(payload.scope ?? '') &&
+        ['self', 'profile', 'friends', 'comments'].includes(
+            payload.scope ?? ''
+        ) &&
         typeof payload.targetId === 'string' &&
         typeof payload.source === 'string' &&
         typeof payload.backendCursor === 'string' &&

@@ -15,16 +15,24 @@ export interface ProtocolPostAction {
     readonly businessParameters: Readonly<Record<string, unknown>>
 }
 
-export interface AlbumCommentTarget {
+interface AlbumCommentTargetBase {
     readonly albumId: string
     readonly photoId: string
-    readonly batchId?: string
 }
 
-// 为原始公共对象保留评论定位，不对外暴露协议字段。
-const albumReferences = new WeakMap<object, ProtocolPostAction>()
+export type AlbumCommentTarget =
+    | (AlbumCommentTargetBase & {
+          readonly kind: 'batch'
+          readonly batchId: string
+      })
+    | (AlbumCommentTargetBase & { readonly kind: 'video' })
 
-export function albumActionOf(post: object): ProtocolPostAction | undefined {
+// 为原始公共对象保留评论定位，不对外暴露协议字段。
+const albumReferences = new WeakMap<object, AlbumCommentTarget>()
+
+export function albumCommentTargetOf(
+    post: object
+): AlbumCommentTarget | undefined {
     return albumReferences.get(post)
 }
 
@@ -81,6 +89,8 @@ export function toPublicPost(post: ProtocolPost): QzonePost {
         comments: Object.freeze([...post.comments]),
         commentsComplete: post.commentsComplete
     })
-    if (post.action.albumComments) albumReferences.set(result, post.action)
+    if (post.action.albumComments) {
+        albumReferences.set(result, post.action.albumComments)
+    }
     return result
 }

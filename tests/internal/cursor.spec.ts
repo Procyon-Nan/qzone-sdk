@@ -34,6 +34,9 @@ describe('Feed cursor store', () => {
         expect(() =>
             store.read(cursor, { ...CONTEXT, targetId: '10004' })
         ).toThrow(QzoneValidationError)
+        expect(() => store.read(cursor, CONTEXT, 20)).toThrow(
+            QzoneValidationError
+        )
     })
 
     it('rejects malformed, tampered and cleared cursors', () => {
