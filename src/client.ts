@@ -14,6 +14,7 @@ import {
     snapshotPublishOptions
 } from './operations/publish.js'
 import { QzoneReadApi } from './operations/read.js'
+import { UpdateOperations } from './operations/updates.js'
 import { QzoneWriteApi } from './operations/write.js'
 import { SessionState } from './session/session.js'
 import { FetchTransport } from './transport/fetch-transport.js'
@@ -35,9 +36,12 @@ import type {
     ReplyOptions,
     QzoneSession,
     QzoneSessionInput,
+    QzoneUpdate,
     SessionInfo,
     UnlikeOptions,
-    UpdateCounts
+    UpdateCounts,
+    UpdateListener,
+    WatchUpdatesOptions
 } from './types.js'
 
 /**
@@ -49,6 +53,7 @@ import type {
 export class QzoneClient {
     readonly #session: SessionState
     readonly #read: QzoneReadApi
+    readonly #updates: UpdateOperations
     readonly #feeds: FeedOperations
     readonly #posts: PostOperations
     readonly #comments: CommentOperations
@@ -75,6 +80,7 @@ export class QzoneClient {
         this.#postCache = new PostCache()
         this.#feeds = new FeedOperations(this.#session, read, this.#postCache)
         this.#posts = new PostOperations(read, this.#postCache)
+        this.#updates = new UpdateOperations(read, this.#feeds, this.#posts)
         this.#comments = new CommentOperations(this.#session, read, this.#posts)
         const write = new QzoneWriteApi(this.#session, transport)
         this.#publish = new PublishOperations(
@@ -96,6 +102,22 @@ export class QzoneClient {
         options: { readonly signal?: AbortSignal } = {}
     ): Promise<UpdateCounts> {
         return this.#runOpen(() => this.#read.updateCounts(options.signal))
+    }
+
+    /** 注册监听函数并返回取消订阅函数。调用 watchUpdates 后开始读取。 */
+    on<T extends QzoneUpdate['type']>(
+        type: T,
+        listener: UpdateListener<T>
+    ): () => void {
+        this.#assertOpen()
+        return this.#updates.on(type, listener)
+    }
+
+    /** 建立基线并持续监听，直到信号中止或客户端关闭。 */
+    watchUpdates(options: WatchUpdatesOptions = {}): Promise<void> {
+        return this.#runOpen(() =>
+            this.#updates.watch(this.#session.accountId, options)
+        )
     }
 
     /** 读取当前账号、指定用户或好友动态流。 */
@@ -220,6 +242,7 @@ export class QzoneClient {
     close(): Promise<void> {
         if (!this.#closePromise) {
             const activeWrites = this.#writes.close()
+            this.#updates.close()
             const activeOperations = Array.from(this.#activeOperations, settle)
             this.#closePromise = Promise.all([
                 activeWrites,

@@ -1,3 +1,5 @@
+import type { QzoneError } from './errors.js'
+
 /** QQ 账号、动态或评论标识，始终以字符串表示。 */
 export type QzoneId = string
 
@@ -150,6 +152,37 @@ export interface FeedPage {
 export interface UpdateCounts {
     readonly friendPosts: number
     readonly interactions: number
+}
+
+/** 好友动态来自列表，评论与回复携带经详情核对的评论节点。 */
+export type QzoneUpdate =
+    | { readonly type: 'friend-post'; readonly post: QzonePost }
+    | {
+          readonly type: 'post-comment'
+          readonly post: QzonePost
+          readonly comment: QzoneComment
+      }
+    | {
+          readonly type: 'comment-reply'
+          readonly post: QzonePost
+          readonly comment: QzoneComment
+      }
+
+/** 订阅指定类型的空间更新。 */
+export type UpdateListener<T extends QzoneUpdate['type']> = (
+    update: Extract<QzoneUpdate, { type: T }>
+) => void | Promise<void>
+
+/** 空间更新监听参数。 */
+export interface WatchUpdatesOptions {
+    /** 两次检查之间的等待时间，默认 5 分钟。 */
+    readonly intervalMs?: number
+    /** 即使未读计数为零也主动补查的间隔，默认 1 小时。 */
+    readonly reconcileIntervalMs?: number
+    /** 中止信号会停止监听并取消正在进行的读取。 */
+    readonly signal?: AbortSignal
+    /** 读取失败时接收错误并允许下轮重试。省略时监听会以该错误结束。 */
+    readonly onError?: (error: QzoneError) => void | Promise<void>
 }
 
 /** 写操作和详情读取可接受的动态目标。 */

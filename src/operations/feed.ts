@@ -18,7 +18,7 @@ const MAX_PAGE_ROUNDS = 6
 type FeedSource =
     'modern-active' | 'modern-profile' | 'legacy-feeds' | 'legacy-recent'
 
-interface BackendPosition {
+export interface BackendPosition {
     readonly source: FeedSource
     readonly backendCursor: string
     readonly page: number
@@ -151,6 +151,23 @@ export class FeedOperations {
             items: Object.freeze(collected.map(toPublicPost)),
             nextCursor
         })
+    }
+
+    /** 监听按后端自然页回看，遇到已处理的动态就能停下，无需为凑满 limit 多读一页。 */
+    async friendPage(
+        position: BackendPosition | undefined,
+        signal: AbortSignal
+    ) {
+        const fetched = await this.#fetchPage(
+            position ??
+                initialFeedState('friends', DEFAULT_FEED_LIMIT).position,
+            this.#feedContext({ scope: 'friends', signal })
+        )
+        this.#cache.setPage(fetched.page)
+        return {
+            items: fetched.page.items.map(toPublicPost),
+            nextCursor: nextBackendPosition(fetched.position, fetched.page)
+        }
     }
 
     clear(): void {

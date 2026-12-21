@@ -17,6 +17,7 @@
 
 - 管理 QQ 登录态、Cookie 和 Token；
 - 读取动态列表、动态详情和未读计数。
+- 监听好友新动态、说说评论和回复。
 - 发布正文、图片及 MP4 视频动态；
 - 发表评论；
 - 回复评论；
@@ -160,6 +161,48 @@ const { friendPosts, interactions } = await client.getUpdateCounts()
 
 `friendPosts` 对应好友动态，`interactions` 对应「与我相关」的互动，包含点赞。
 浏览好友首页或互动列表会影响计数。判断某条动态是否处理过应使用动态键。
+
+### 监听好友动态、评论和回复
+
+先用 `on()` 订阅需要的事件，再调用 `watchUpdates()`。单独注册监听函数不会发起请求。
+
+```ts
+const controller = new AbortController()
+client.on('friend-post', ({ post }) => {
+    console.log('好友新动态', post.key)
+})
+client.on('post-comment', ({ post, comment }) => {
+    console.log('新评论', post.key, comment.id)
+})
+client.on('comment-reply', ({ post, comment }) => {
+    console.log('新回复', post.key, comment.threadRoot, comment.id)
+})
+
+process.once('SIGINT', () => controller.abort())
+await client.watchUpdates({
+    signal: controller.signal,
+    onError: (error) => console.warn(error.code, error.context?.endpoint)
+})
+```
+
+每个客户端同时运行一个监听任务。首次读取只建立基线，重启监听后重新建立。
+SDK 按订阅选择好友流和互动通知，默认每 5 分钟检查未读计数，每小时主动补查。
+可以通过 `intervalMs` 和 `reconcileIntervalMs` 调整，两者单位均为毫秒。
+检查按轮串行进行，未读计数只用于提前发现更新。读取列表会影响账号的未读状态。
+
+- `friend-post` 携带好友流返回的动态，排除当前账号发布的内容。
+- `post-comment` 和 `comment-reply` 来自「与我相关」中的普通说说通知。
+  SDK 对同一动态查一次详情，只分发能核实的评论节点。回复按一级评论、回复者
+  和时间定位。点赞、当前账号自己的互动、已删除或无法核实的节点会跳过。
+
+监听依赖 QQ 返回的可见记录和时间，不补发启动前的历史记录。
+SDK 串行调用监听函数。读取失败时，设置了 `onError` 的任务会报告错误并在
+下一轮重试。省略 `onError` 时读取失败会结束任务。事件回调抛错会使
+`watchUpdates()` 返回的 Promise 以该错误结束，SDK 不重放业务回调。
+
+`on()` 返回取消订阅函数。取消最后一项订阅、触发 `signal` 或调用 `client.close()`
+都会停止监听并取消监听中的读取。
+停止监听不会取消业务回调自行发起的操作。
 
 ## 发布动态
 
@@ -364,8 +407,8 @@ try {
 await client.close()
 ```
 
-`close()` 可重复调用。它会立即拒绝新请求、取消尚未开始的排队写操作，等待
-已发出的读取、正在执行的写操作及其有限验证结束，然后清除 Session、Token、
+`close()` 可重复调用。它会立即拒绝新请求、停止监听并取消尚未开始的排队写操作，等待
+其他读取、正在执行的写操作及其有限验证结束，然后清除 Session、Token、
 动态引用缓存和分页游标。关闭后的客户端不可恢复，应创建新实例继续使用。
 
 `clearSession()` 是同步操作，仅能在当前实例没有正在执行或排队的请求时调用；

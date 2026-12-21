@@ -56,11 +56,14 @@ export type {
     QzoneSession,
     QzoneSessionInput,
     QzoneTimestamp,
+    QzoneUpdate,
     QzoneUser,
     QzoneVideoMedia,
     ReplyOptions,
     SessionChangeHandler,
     SessionInfo,
     UnlikeOptions,
-    UpdateCounts
+    UpdateCounts,
+    UpdateListener,
+    WatchUpdatesOptions
 } from './types.js'
