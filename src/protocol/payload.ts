@@ -1,10 +1,7 @@
-import {
-    QzoneAuthError,
-    QzoneParseError,
-    QzoneRequestError
-} from '../errors.js'
+import { QzoneAuthError, QzoneRequestError } from '../errors.js'
 import { asRecord, firstValue, toText, type ProtocolRecord } from './value.js'
 
+const STATUS_KEYS = ['ret', 'code', 'err', 'error']
 const AUTH_MESSAGE = /登录|失效|skey|g_tk|cookie|expired|login/iu
 
 /** 只校验顶层和第一层 data，深层的 code 属于业务内容。 */
@@ -25,10 +22,7 @@ export function receiptRecords(
     endpoint: string
 ): readonly ProtocolRecord[] {
     const root = asRecord(value)
-    if (!root || !Object.keys(root).length)
-        throw new QzoneParseError('写操作响应缺少回执', {
-            context: { endpoint }
-        })
+    if (!root) return []
     const records = [root]
     let data = assertPayloadSuccess(root, endpoint)
     while (data) {
@@ -47,29 +41,36 @@ export interface MutationReceipt {
 export function parseMutationReceipt(
     value: unknown,
     endpoint: string
-): MutationReceipt {
+): MutationReceipt | undefined {
     const records = receiptRecords(value, endpoint)
-    const keys =
+    const id =
         endpoint === 'post.publish'
-            ? ['fid', 'tid']
-            : ['commentid', 'commentId']
-    const id = firstText(records, keys)
+            ? firstText(records, ['fid', 'tid'], '0')
+            : endpoint.startsWith('comment.')
+              ? firstText(records, ['commentid', 'commentId'], '0')
+              : ''
+    if (
+        !id &&
+        !records
+            .slice(0, 2)
+            .some((record) => firstValue(record, STATUS_KEYS) !== undefined)
+    )
+        return
     const message = firstText(records, ['msg', 'message'])
-    return { id: id && id !== '0' ? id : null, ...(message ? { message } : {}) }
+    return { id: id || null, ...(message ? { message } : {}) }
 }
 
 export function firstText(
     records: readonly ProtocolRecord[],
-    keys: readonly string[]
+    keys: readonly string[],
+    ignore?: string
 ): string {
     for (const record of records) {
         for (const key of keys) {
             const value = record[key]
             if (typeof value === 'string' || typeof value === 'number') {
                 const text = String(value).trim()
-                if (text) {
-                    return text
-                }
+                if (text && text !== ignore) return text
             }
         }
     }
@@ -77,7 +78,7 @@ export function firstText(
 }
 
 function assertStatus(record: ProtocolRecord, endpoint: string): void {
-    for (const key of ['ret', 'code', 'err', 'error']) {
+    for (const key of STATUS_KEYS) {
         const status = record[key]
         if (
             status == null ||
