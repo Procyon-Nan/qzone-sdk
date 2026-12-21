@@ -1,16 +1,24 @@
-import { QzoneValidationError } from '../errors.js'
-import { SessionState } from '../session/session.js'
+import { QzoneAuthError, QzoneValidationError } from '../errors.js'
+import type { SessionState } from '../session/session.js'
 import type {
     TransportEndpoint,
-    TransportParameter,
+    TransportParameters,
     TransportRequestOptions
 } from './types.js'
-import { isAllowedHttpHost, isQqHttpUrl } from './url-policy.js'
 
 const DEFAULT_USER_AGENT =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
     'AppleWebKit/537.36 (KHTML, like Gecko) ' +
     'Chrome/122.0.0.0 Safari/537.36'
+
+export function isQqHttpsUrl(url: URL): boolean {
+    return (
+        url.protocol === 'https:' &&
+        !url.username &&
+        !url.password &&
+        (url.hostname === 'qq.com' || url.hostname.endsWith('.qq.com'))
+    )
+}
 
 export function buildUrl(
     endpoint: TransportEndpoint,
@@ -18,100 +26,54 @@ export function buildUrl(
     session: SessionState
 ): URL {
     const url = new URL(endpoint.url)
-    appendParameters(url.searchParams, query)
-    if (endpoint.includeGtk && !url.searchParams.has('g_tk')) {
-        url.searchParams.set('g_tk', String(session.gtk))
-    }
-    if (endpoint.tokenAccountId && !url.searchParams.has('qzonetoken')) {
-        url.searchParams.set(
-            'qzonetoken',
-            session.getToken(endpoint.tokenAccountId) ?? ''
+    if (!isQqHttpsUrl(url)) {
+        throw new QzoneValidationError(
+            'Transport endpoint 必须使用 QQ HTTPS 域名'
         )
+    }
+    if (!session.accountId) throw new QzoneAuthError('QQ 空间请求缺少 Session')
+    const params = url.searchParams
+    if (query) appendParameters(params, query)
+    if (!params.has('g_tk')) {
+        const gtk = session.gtk
+        if (!gtk) throw new QzoneAuthError('Cookie 无法计算 g_tk')
+        params.set('g_tk', String(gtk))
+    }
+    if (endpoint.tokenAccountId) {
+        const token = session.getToken(endpoint.tokenAccountId)
+        if (!token) throw new QzoneAuthError('QQ 空间请求缺少 qzonetoken')
+        params.set('qzonetoken', token)
     }
     return url
 }
 
-export function buildHeaders(
+export function buildRequest(
     endpoint: TransportEndpoint,
     options: TransportRequestOptions,
-    session: SessionState,
-    userAgent?: string
-): Headers {
+    session: SessionState
+): RequestInit {
     const headers = new Headers(options.headers)
-    headers.set(
-        'user-agent',
-        userAgent ?? endpoint.userAgent ?? DEFAULT_USER_AGENT
-    )
-    if (session.cookieHeader) {
-        headers.set('cookie', session.cookieHeader)
-    }
-    if (endpoint.referer) {
-        headers.set('referer', endpoint.referer)
-    }
-    if (endpoint.origin) {
-        headers.set('origin', endpoint.origin)
-    }
-    return headers
-}
-
-export function encodeParameters(
-    parameters: NonNullable<TransportRequestOptions['form']>
-): URLSearchParams {
-    const encoded = new URLSearchParams()
-    appendParameters(encoded, parameters)
-    return encoded
-}
-
-export function validateRequest(
-    endpoint: TransportEndpoint,
-    options: TransportRequestOptions
-): void {
-    if (!endpoint.id.trim()) {
-        throw new QzoneValidationError('Transport endpoint ID 不能为空')
-    }
-    if (endpoint.method === 'GET' && (options.form || options.body)) {
-        throw new QzoneValidationError('GET endpoint 不能包含 form 请求体')
-    }
-
-    let url: URL
-    try {
-        url = new URL(endpoint.url)
-    } catch (cause) {
-        throw new QzoneValidationError('Transport endpoint URL 无效', { cause })
-    }
-    if (
-        !isQqHttpUrl(url) ||
-        url.username ||
-        url.password ||
-        (url.protocol === 'http:' && !isAllowedHttpHost(url.hostname))
-    ) {
-        throw new QzoneValidationError(
-            'Transport endpoint 必须使用 QQ HTTP(S) 域名'
+    headers.set('user-agent', endpoint.userAgent ?? DEFAULT_USER_AGENT)
+    headers.set('cookie', session.cookieHeader)
+    headers.set('referer', endpoint.referer)
+    if (endpoint.origin) headers.set('origin', endpoint.origin)
+    let body: BodyInit | undefined = options.body
+    if (options.form) {
+        headers.set(
+            'content-type',
+            'application/x-www-form-urlencoded;charset=UTF-8'
         )
+        body = appendParameters(new URLSearchParams(), options.form)
     }
-}
-
-export function positiveInteger(value: number, label: string): number {
-    if (!Number.isInteger(value) || value <= 0) {
-        throw new QzoneValidationError(`${label}必须是正整数`)
-    }
-    return value
+    return { method: endpoint.method, headers, body, redirect: 'manual' }
 }
 
 function appendParameters(
     target: URLSearchParams,
-    parameters:
-        | Readonly<
-              Record<string, TransportParameter | readonly TransportParameter[]>
-          >
-        | undefined
-): void {
-    for (const [key, rawValue] of Object.entries(parameters ?? {})) {
-        const values = Array.isArray(rawValue) ? rawValue : [rawValue]
-        for (const value of values) {
-            if (value !== null && value !== undefined) {
-                target.append(key, String(value))
-            }
-        }
+    values: TransportParameters
+): URLSearchParams {
+    for (const [key, value] of Object.entries(values)) {
+        if (value != null) target.append(key, String(value))
     }
+    return target
 }

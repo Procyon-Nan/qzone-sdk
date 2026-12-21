@@ -112,12 +112,9 @@ export function videoUploadEndpoint(checksum?: string): TransportEndpoint {
     return {
         id: checksum ? 'post.video.control' : 'post.video.slice',
         method: 'POST',
-        operation: 'write',
-        authentication: 'required',
         url: origin + '/webapp/json/sliceUpload/' + path,
         origin,
-        referer: origin + '/',
-        redirect: 'none'
+        referer: origin + '/'
     }
 }
 
@@ -174,9 +171,7 @@ export function commentEndpoint(
 ): TransportEndpoint {
     return writeEndpoint(
         reply ? 'comment.reply' : 'comment.create',
-        reply
-            ? 'https://h5.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds'
-            : 'https://user.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds',
+        `https://${reply ? 'h5' : 'user'}.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds`,
         authorId,
         postId
     )
@@ -198,16 +193,15 @@ export function likePostEndpoints(
     authorId: QzoneId,
     postId: QzoneId,
     liked: boolean
-): readonly TransportEndpoint[] {
+): readonly [TransportEndpoint, TransportEndpoint] {
     const action = liked ? 'like' : 'unlike'
     const path = liked ? 'internal_dolike_app' : 'internal_unlike_app'
-    return Object.freeze([
+    return [
         writeEndpoint(
             `post.${action}.proxy`,
             `https://user.qzone.qq.com/proxy/domain/w.qzone.qq.com/cgi-bin/likes/${path}`,
             authorId,
             postId,
-            'qq-write-accepted',
             '/cgi-bin/likes/internal_'
         ),
         writeEndpoint(
@@ -215,10 +209,9 @@ export function likePostEndpoints(
             `https://w.qzone.qq.com/cgi-bin/likes/${path}`,
             authorId,
             postId,
-            'qq-write-accepted',
             '/cgi-bin/likes/internal_'
         )
-    ])
+    ]
 }
 
 function readEndpoint(
@@ -230,17 +223,13 @@ function readEndpoint(
         'origin' | 'userAgent' | 'tokenAccountId'
     > = {}
 ): TransportEndpoint {
-    return Object.freeze({
+    return {
         id,
         method: 'GET',
         url,
-        operation: 'read',
-        authentication: 'required',
-        includeGtk: true,
         referer,
-        ...options,
-        redirect: 'qq'
-    })
+        ...options
+    }
 }
 
 function writeEndpoint(
@@ -248,21 +237,16 @@ function writeEndpoint(
     url: string,
     refererAccountId: QzoneId,
     postId?: QzoneId,
-    redirect: TransportEndpoint['redirect'] = 'none',
     redirectFollowPath?: string
 ): TransportEndpoint {
-    return Object.freeze({
+    return {
         id,
         method: 'POST',
         url,
-        operation: 'write',
-        authentication: 'required',
-        includeGtk: true,
         referer: postId
             ? `https://user.qzone.qq.com/${refererAccountId}/mood/${postId}`
             : `https://user.qzone.qq.com/${refererAccountId}`,
         origin: 'https://user.qzone.qq.com',
-        redirect,
-        ...(redirectFollowPath ? { redirectFollowPath } : {})
-    })
+        redirectFollowPath
+    }
 }

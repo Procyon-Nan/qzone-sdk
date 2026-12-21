@@ -11,54 +11,45 @@ export class AttemptFailure extends Error {
     }
 }
 
-export function combineSignals(
+export async function withRequestTimeout<T>(
     caller: AbortSignal | undefined,
-    timeoutMs: number
-): {
-    readonly signal: AbortSignal
-    readonly aborted: Promise<never>
-    readonly timedOut: () => boolean
-    readonly cleanup: () => void
-} {
-    const controller = new AbortController()
-    let timeoutReached = false
-    let rejectAborted!: (reason: unknown) => void
+    timeoutMs: number,
+    run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+    const timeout = new AbortController()
+    const signal = caller
+        ? AbortSignal.any([caller, timeout.signal])
+        : timeout.signal
+    const timer = setTimeout(
+        () =>
+            timeout.abort(
+                new DOMException('Request timed out', 'TimeoutError')
+            ),
+        timeoutMs
+    )
+    // 注入的 fetch 或响应流可以忽略 signal，超时仍须结束本次等待。
+    let onAbort: () => void
     const aborted = new Promise<never>((_, reject) => {
-        rejectAborted = reject
+        onAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
     })
-    const abort = (reason: unknown): void => {
-        if (controller.signal.aborted) {
-            return
-        }
-        controller.abort(reason)
-        rejectAborted(reason)
-    }
-    const onCallerAbort = (): void => abort(caller?.reason)
-    caller?.addEventListener('abort', onCallerAbort, { once: true })
-    if (caller?.aborted) {
-        onCallerAbort()
-    }
-    const timer = setTimeout(() => {
-        timeoutReached = true
-        abort(new DOMException('Request timed out', 'TimeoutError'))
-    }, timeoutMs)
-
-    return {
-        signal: controller.signal,
-        aborted,
-        timedOut: () => timeoutReached,
-        cleanup: () => {
-            clearTimeout(timer)
-            caller?.removeEventListener('abort', onCallerAbort)
-        }
+    try {
+        return await Promise.race([run(signal), aborted])
+    } catch (cause) {
+        const kind = caller?.aborted
+            ? 'cancelled'
+            : timeout.signal.aborted
+              ? 'timeout'
+              : 'network'
+        throw new AttemptFailure(kind, cause)
+    } finally {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort!)
     }
 }
 
 export async function delay(ms: number, signal?: AbortSignal): Promise<void> {
     throwIfAborted(signal)
-    if (ms <= 0) {
-        return
-    }
     await new Promise<void>((resolve, reject) => {
         const finish = (): void => {
             signal?.removeEventListener('abort', onAbort)
@@ -66,7 +57,6 @@ export async function delay(ms: number, signal?: AbortSignal): Promise<void> {
         }
         const onAbort = (): void => {
             clearTimeout(timer)
-            signal?.removeEventListener('abort', onAbort)
             reject(new QzoneCancelledError())
         }
         signal?.addEventListener('abort', onAbort, { once: true })

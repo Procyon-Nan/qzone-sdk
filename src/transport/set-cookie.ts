@@ -1,25 +1,24 @@
 export function parseSetCookieHeaders(
     headers: Headers
 ): Map<string, string | null> {
-    const getter = (
-        headers as Headers & { getSetCookie?: () => readonly string[] }
-    ).getSetCookie
     const rawValues =
-        getter?.call(headers) ?? splitSetCookie(headers.get('set-cookie'))
+        headers.getSetCookie?.() ??
+        headers.get('set-cookie')?.split(/,(?=\s*[^\s,;=]+=)/u) ??
+        []
     const updates = new Map<string, string | null>()
 
     for (const raw of rawValues) {
-        const parts = raw.split(';')
-        const separator = parts[0]?.indexOf('=') ?? -1
-        if (separator <= 0 || !parts[0]) {
-            continue
-        }
-        const key = parts[0].slice(0, separator).trim()
-        const value = parts[0].slice(separator + 1).trim()
-        const expired = parts.slice(1).some(isExpiredAttribute)
-        if (key) {
-            updates.set(key, !value || expired ? null : value)
-        }
+        const attributes = raw.split(';')
+        const pair = attributes.shift()!
+        const separator = pair.indexOf('=')
+        if (separator <= 0) continue
+        const key = pair.slice(0, separator).trim()
+        const value = pair.slice(separator + 1).trim()
+        if (key)
+            updates.set(
+                key,
+                !value || attributes.some(isExpiredAttribute) ? null : value
+            )
     }
     return updates
 }
@@ -32,10 +31,5 @@ function isExpiredAttribute(attribute: string): boolean {
     if (!normalized.startsWith('expires=')) {
         return false
     }
-    const expiresAt = Date.parse(attribute.slice(attribute.indexOf('=') + 1))
-    return !Number.isNaN(expiresAt) && expiresAt <= Date.now()
-}
-
-function splitSetCookie(value: string | null): readonly string[] {
-    return value ? value.split(/,(?=\s*[^\s,;=]+=)/u) : []
+    return Date.parse(normalized.slice('expires='.length)) <= Date.now()
 }

@@ -38,6 +38,7 @@ import {
 import type { SessionState } from '../session/session.js'
 import type { QzoneId } from '../types.js'
 import type { FetchTransport } from '../transport/fetch-transport.js'
+import { isRedirectStatus } from '../transport/redirect.js'
 import type {
     TransportEndpoint,
     TransportRequestOptions
@@ -404,7 +405,7 @@ export function shouldFallbackRead(error: unknown): error is QzoneError {
         return false
     }
     const status = error.context?.statusCode ?? 0
-    return [301, 302, 303, 307, 308].includes(status) || status >= 500
+    return isRedirectStatus(status) || status >= 500
 }
 
 function readTransportOptions(
@@ -412,7 +413,7 @@ function readTransportOptions(
 ): Pick<TransportRequestOptions, 'signal' | 'suppressFailureLog'> {
     return {
         signal: options.signal,
-        ...(options.fallback ? { suppressFailureLog: shouldFallbackRead } : {})
+        suppressFailureLog: options.fallback ? shouldFallbackRead : undefined
     }
 }
 

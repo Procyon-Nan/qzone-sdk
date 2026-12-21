@@ -38,12 +38,12 @@ describe('transport response parsing', () => {
     })
 
     it('limits and redacts diagnostic snippets', () => {
-        const snippet = createDiagnosticSnippet(
-            `p_skey=secret qzonetoken=token ${'x'.repeat(300)}`
+        expect(
+            createDiagnosticSnippet('p_skey=secret qzonetoken=token')
+        ).not.toContain('secret')
+        expect(createDiagnosticSnippet('{"skey2":"secret"}')).not.toContain(
+            'secret'
         )
-
-        expect(snippet).not.toContain('secret')
-        expect(snippet).not.toContain('token=token')
-        expect(snippet.length).toBeLessThanOrEqual(200)
+        expect(createDiagnosticSnippet('x'.repeat(300))).toHaveLength(200)
     })
 })

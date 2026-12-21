@@ -71,13 +71,12 @@ qzone-sdk/
 │   │   └── value.ts        # unknown 值和 JSON 对象安全读取
 │   ├── transport/
 │   │   ├── abort.ts        # 请求超时、取消与可中断退避
-│   │   ├── fetch-transport.ts # Fetch 请求、重试、状态与错误编排
+│   │   ├── fetch-transport.ts # Fetch 请求、重试与错误编排
 │   │   ├── redirect.ts     # QQ 域重定向解析与安全策略
 │   │   ├── request.ts      # URL、Header、Query 与 Form 构造
-│   │   ├── response.ts     # JSON、JSONP 与响应诊断解析
+│   │   ├── response.ts     # HTTP 状态、JSON、JSONP 与响应诊断解析
 │   │   ├── set-cookie.ts   # Set-Cookie 提取与过期识别
 │   │   ├── types.ts        # 内部端点和请求响应类型
-│   │   └── url-policy.ts   # QQ URL 与 HTTP 主机安全策略
 │   ├── session/
 │   │   ├── cookies.ts      # Cookie 解析、别名规范化与账号识别
 │   │   ├── gtk.ts          # hash33 与 g_tk 计算
