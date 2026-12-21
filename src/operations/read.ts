@@ -121,7 +121,7 @@ export class QzoneReadApi {
                 },
                 signal
             })
-            const data = assertPayloadSuccess(payload, endpoint.id)
+            const { data } = assertPayloadSuccess(payload, endpoint.id)
             const rows = asRecords(data?.Videos)
             const before = seen.size
             for (const row of rows) {
@@ -145,7 +145,7 @@ export class QzoneReadApi {
             query,
             signal
         })
-        const data = assertPayloadSuccess(payload, endpoint.id)
+        const { data } = assertPayloadSuccess(payload, endpoint.id)
         if (!data)
             throw new QzoneParseError('缺少空间更新数据', {
                 context: { endpoint: endpoint.id }

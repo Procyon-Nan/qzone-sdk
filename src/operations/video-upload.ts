@@ -89,7 +89,7 @@ export async function uploadVideo(
             ]
         })
     })
-    const options = assertPayloadSuccess(response, control.id)
+    const { data: options } = assertPayloadSuccess(response, control.id)
     const handle = toText(options?.session)
     const size = Number(options?.slice_size)
     if (!handle || !Number.isSafeInteger(size) || size <= 0)
@@ -127,7 +127,7 @@ export async function uploadVideo(
                 g_tk: gtk
             }
         })
-        const data = assertPayloadSuccess(result, endpoint.id)
+        const { data } = assertPayloadSuccess(result, endpoint.id)
         if (end === total) {
             const vid = toText(asRecord(data?.biz)?.sVid ?? data?.sVid)
             if (vid) return vid

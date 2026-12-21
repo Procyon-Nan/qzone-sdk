@@ -1,6 +1,6 @@
 import { QzoneParseError } from '../errors.js'
 import type { PreparedPublishImage } from './image.js'
-import { firstText, receiptRecords } from './payload.js'
+import { firstText, readReceipt } from './payload.js'
 
 export interface UploadedPhoto {
     readonly picBo: string
@@ -11,7 +11,7 @@ export function parseUploadedPhoto(
     value: unknown,
     image: PreparedPublishImage
 ): UploadedPhoto {
-    const records = receiptRecords(value, 'post.image.upload')
+    const { records } = readReceipt(value, 'post.image.upload')
     const albumId = firstText(records, ['albumid', 'albumId'])
     const lloc = firstText(records, ['lloc', 'LLoc'])
     const sloc = firstText(records, ['sloc', 'SLoc'])

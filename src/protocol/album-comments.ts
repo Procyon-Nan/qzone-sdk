@@ -13,7 +13,7 @@ export interface AlbumCommentPage {
 
 /** PC batch totals count root comments separately from comments plus replies. */
 export function parseAlbumCommentPage(value: unknown): AlbumCommentPage {
-    const data = assertPayloadSuccess(value, 'post.comments.album')
+    const { data } = assertPayloadSuccess(value, 'post.comments.album')
     const comments = data?.comments ?? []
     if (!data || !Array.isArray(comments)) {
         throw new QzoneParseError(
