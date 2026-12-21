@@ -351,14 +351,21 @@ function playbackSource(
     keys: readonly string[] = []
 ): string {
     const candidates = [
-        ...keys.map((key) => normalizeRemoteUrl(record[key])),
-        normalizeRemoteUrl(record.videourl),
-        ...Object.values(variantTable(record.videourls) ?? {}).map((v) =>
-            normalizeRemoteUrl(asRecord(v)?.url)
+        ...keys.map((key) => record[key]),
+        record.videourl,
+        ...Object.values(variantTable(record.videourls) ?? {}).map(
+            (v) => asRecord(v)?.url
         ),
-        normalizeRemoteUrl(record.actionurl)
-    ].filter(Boolean)
-    return candidates.find((url) => !isVideoPlayer(url)) ?? candidates[0] ?? ''
+        record.actionurl
+    ]
+    let player = ''
+    for (const candidate of candidates) {
+        const url = normalizeRemoteUrl(candidate)
+        if (!url) continue
+        if (!isVideoPlayer(url)) return url
+        player ||= url
+    }
+    return player
 }
 
 function mediaSource(record: ProtocolRecord): string {

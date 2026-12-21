@@ -11,19 +11,16 @@ export function decodeHtmlEntities(value: string): string {
     return value.replace(
         /&(?:#(\d+)|#x([\da-f]+)|([a-z]+));/giu,
         (entity, decimal: string, hexadecimal: string, named: string) => {
-            const codePoint = decimal
-                ? Number.parseInt(decimal, 10)
-                : hexadecimal
-                  ? Number.parseInt(hexadecimal, 16)
-                  : null
-            if (codePoint !== null) {
-                try {
-                    return String.fromCodePoint(codePoint)
-                } catch {
-                    return entity
-                }
+            if (named) return ENTITY_VALUES[named.toLowerCase()] ?? entity
+            const code = Number.parseInt(
+                decimal ?? hexadecimal,
+                decimal ? 10 : 16
+            )
+            try {
+                return String.fromCodePoint(code)
+            } catch {
+                return entity
             }
-            return ENTITY_VALUES[named.toLowerCase()] ?? entity
         }
     )
 }

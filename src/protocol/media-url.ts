@@ -17,10 +17,12 @@ export const ATTACHMENT_SOURCE_KEYS = [
     'source'
 ] as const
 
+function decodeRemoteUrl(source: string): string {
+    return decodeHtmlEntities(source).replaceAll('\\/', '/')
+}
+
 export function normalizeRemoteUrl(value: unknown): string {
-    return normalizeUrl(
-        decodeHtmlEntities(toText(value)).replaceAll('\\/', '/')
-    )
+    return normalizeUrl(decodeRemoteUrl(toText(value)))
 }
 
 export function normalizeUrl(value: unknown): string {
@@ -122,7 +124,7 @@ export function photoIdentity(record: ProtocolRecord): string {
 
 export function imageSourceKey(source: string): string {
     try {
-        const url = new URL(normalizeRemoteUrl(source))
+        const url = new URL(decodeRemoteUrl(source).trim())
         const marker = url.pathname.indexOf('/psc')
         if (marker >= 0) {
             const path = `${url.pathname.slice(marker)}${url.search}`

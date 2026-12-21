@@ -13,26 +13,18 @@ export function parseShareCard(
     const title = text(card?.title ?? asRecord(original?.cell_title)?.title)
     const description =
         card?.summary ?? asRecord(original?.cell_summary)?.summary
-    let embeddedUrl = ''
-    const summary =
-        typeof description === 'string'
-            ? htmlToText(
-                  description.replace(
-                      /(?:\[em\]e10007\[\/em\])?\{url:([^{}]*?),text:[^{}]*\}/gu,
-                      (_match, encoded: string) => {
-                          let decoded: string
-                          try {
-                              decoded = decodeURIComponent(encoded)
-                          } catch {
-                              return ''
-                          }
-                          embeddedUrl ||= normalizeRemoteUrl(decoded)
-                          return ''
-                      }
-                  )
-              )
-            : undefined
-    const url = normalizeRemoteUrl(card?.actionturl) || embeddedUrl
+    let url = normalizeRemoteUrl(card?.actionturl)
+    let summary: string | undefined
+    if (typeof description === 'string') {
+        const plain = description.replace(
+            /(?:\[em\]e10007\[\/em\])?\{url:([^{}]*?),text:[^{}]*\}/gu,
+            (_match, encoded: string) => {
+                url ||= decodeLink(encoded)
+                return ''
+            }
+        )
+        summary = htmlToText(plain)
+    }
     const photos = card?.picdata ?? asRecord(original?.cell_pic)?.picdata
     let previewUrl = ''
     for (const photo of asRecords(photos)) {
@@ -46,6 +38,14 @@ export function parseShareCard(
         ...(previewUrl ? { previewUrl } : {})
     }
     return Object.keys(share).length ? share : undefined
+}
+
+function decodeLink(encoded: string): string {
+    try {
+        return normalizeRemoteUrl(decodeURIComponent(encoded))
+    } catch {
+        return ''
+    }
 }
 
 function text(value: unknown): string | undefined {

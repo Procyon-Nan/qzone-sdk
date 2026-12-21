@@ -21,11 +21,11 @@ export async function prepareVideo(
     input: MediaSnapshot
 ): Promise<PreparedVideo> {
     const box = await publishBytes(input.data)
+    const size = box.length >= 16 ? box.readUInt32BE(0) : 0
     if (
-        box.length < 16 ||
+        size < 16 ||
+        size > box.length ||
         box.toString('ascii', 4, 8) !== 'ftyp' ||
-        box.readUInt32BE(0) < 16 ||
-        box.readUInt32BE(0) > box.length ||
         !/^(isom|iso[2-9]|mp4[12]|avc1|M4V )$/.test(
             box.toString('ascii', 8, 12)
         )

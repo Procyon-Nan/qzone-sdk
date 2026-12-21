@@ -87,29 +87,16 @@ class LiteralParser {
     #parseObject(depth: number): Readonly<Record<string, unknown>> {
         this.#offset += 1
         const result: Record<string, unknown> = Object.create(null)
-        this.#skipTrivia()
-        if (this.#consume('}')) {
-            return result
-        }
-
         while (this.#offset < this.#source.length) {
+            this.#skipTrivia()
+            if (this.#consume('}')) return result
             const key = this.#parsePropertyKey()
             this.#skipTrivia()
-            if (!this.#consume(':')) {
-                this.#fail()
-            }
+            if (!this.#consume(':')) this.#fail()
             result[key] = this.#parseValue(depth)
             this.#skipTrivia()
-            if (this.#consume('}')) {
-                return result
-            }
-            if (!this.#consume(',')) {
-                this.#fail()
-            }
-            this.#skipTrivia()
-            if (this.#consume('}')) {
-                return result
-            }
+            if (this.#consume('}')) return result
+            if (!this.#consume(',')) this.#fail()
         }
         this.#fail()
     }
@@ -147,17 +134,11 @@ class LiteralParser {
     }
 
     #parsePropertyKey(): string {
-        this.#skipTrivia()
         const current = this.#source[this.#offset]
         if (current === '"' || current === "'") {
             return this.#parseString()
         }
-        const identifier = this.#parseIdentifier()
-        if (identifier) {
-            return identifier
-        }
-        const number = this.#parseNumber()
-        return String(number)
+        return this.#parseIdentifier() || String(this.#parseNumber())
     }
 
     #parseString(): string {

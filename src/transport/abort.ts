@@ -36,12 +36,11 @@ export async function withRequestTimeout<T>(
     try {
         return await Promise.race([run(signal), aborted])
     } catch (cause) {
-        const kind = caller?.aborted
-            ? 'cancelled'
-            : timeout.signal.aborted
-              ? 'timeout'
-              : 'network'
-        throw new AttemptFailure(kind, cause)
+        if (caller?.aborted) throw new AttemptFailure('cancelled', cause)
+        throw new AttemptFailure(
+            timeout.signal.aborted ? 'timeout' : 'network',
+            cause
+        )
     } finally {
         clearTimeout(timer)
         signal.removeEventListener('abort', onAbort!)
