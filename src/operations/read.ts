@@ -15,14 +15,17 @@ import {
     indexEndpoint,
     legacyDetailEndpoint,
     legacyFeedsEndpoint,
+    notificationsEndpoint,
     profileEndpoint,
     profileFeedsEndpoint,
-    recentFeedsEndpoint
+    recentFeedsEndpoint,
+    updateCountsEndpoint
 } from '../protocol/endpoints.js'
 import { isVideoPlayer, normalizeRemoteUrl } from '../protocol/media-url.js'
 import { parseFeedPage } from '../protocol/feed.js'
 import { parseIndexPageHtml, parseProfilePageHtml } from '../protocol/page.js'
 import { assertPayloadSuccess } from '../protocol/payload.js'
+import { parseNotifications, parseUpdateCounts } from '../protocol/updates.js'
 import type {
     AlbumCommentTarget,
     ProtocolFeedPage,
@@ -35,7 +38,10 @@ import {
 import type { SessionState } from '../session/session.js'
 import type { QzoneId } from '../types.js'
 import type { FetchTransport } from '../transport/fetch-transport.js'
-import type { TransportRequestOptions } from '../transport/types.js'
+import type {
+    TransportEndpoint,
+    TransportRequestOptions
+} from '../transport/types.js'
 
 import { asRecord, asRecords, toText } from '../protocol/value.js'
 
@@ -119,6 +125,47 @@ export class QzoneReadApi {
             if (rows.length < count || seen.size === before) break
         }
         return found
+    }
+
+    async #updateData(
+        endpoint: TransportEndpoint,
+        query: TransportRequestOptions['query'],
+        signal?: AbortSignal
+    ) {
+        const payload = await this.#transport.requestData(endpoint, {
+            query,
+            signal
+        })
+        assertPayloadSuccess(payload, endpoint.id)
+        const data = asRecord(asRecord(payload)?.data)
+        if (!data)
+            throw new QzoneParseError('缺少空间更新数据', {
+                context: { endpoint: endpoint.id }
+            })
+        return data
+    }
+
+    async updateCounts(signal?: AbortSignal) {
+        const data = await this.#updateData(
+            updateCountsEndpoint(),
+            { format: 'json' },
+            signal
+        )
+        return parseUpdateCounts(data)
+    }
+
+    async notifications(cursor: string | undefined, signal: AbortSignal) {
+        const data = await this.#updateData(
+            notificationsEndpoint(),
+            {
+                res_type: 1,
+                refresh_type: cursor ? 2 : 1,
+                res_attach: cursor,
+                format: 'json'
+            },
+            signal
+        )
+        return parseNotifications(data)
     }
 
     async index(

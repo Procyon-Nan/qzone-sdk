@@ -36,7 +36,8 @@ import type {
     QzoneSession,
     QzoneSessionInput,
     SessionInfo,
-    UnlikeOptions
+    UnlikeOptions,
+    UpdateCounts
 } from './types.js'
 
 /**
@@ -47,6 +48,7 @@ import type {
  */
 export class QzoneClient {
     readonly #session: SessionState
+    readonly #read: QzoneReadApi
     readonly #feeds: FeedOperations
     readonly #posts: PostOperations
     readonly #comments: CommentOperations
@@ -69,6 +71,7 @@ export class QzoneClient {
             timeoutMs: options.requestTimeoutMs
         })
         const read = new QzoneReadApi(this.#session, transport)
+        this.#read = read
         this.#postCache = new PostCache()
         this.#feeds = new FeedOperations(this.#session, read, this.#postCache)
         this.#posts = new PostOperations(read, this.#postCache)
@@ -86,6 +89,13 @@ export class QzoneClient {
             this.#posts,
             this.#feeds
         )
+    }
+
+    /** 仅读取未读提示，不读取动态或评论。 */
+    getUpdateCounts(
+        options: { readonly signal?: AbortSignal } = {}
+    ): Promise<UpdateCounts> {
+        return this.#runOpen(() => this.#read.updateCounts(options.signal))
     }
 
     /** 读取当前账号、指定用户或好友动态流。 */

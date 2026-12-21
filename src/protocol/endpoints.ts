@@ -45,6 +45,24 @@ export function profileFeedsEndpoint(userId: QzoneId): TransportEndpoint {
     )
 }
 
+export function updateCountsEndpoint(): TransportEndpoint {
+    return readEndpoint(
+        'updates.counts',
+        'https://mobile.qzone.qq.com/feeds/mfeeds_get_count',
+        'https://h5.qzone.qq.com/',
+        { userAgent: MOBILE_USER_AGENT }
+    )
+}
+
+export function notificationsEndpoint(): TransportEndpoint {
+    return readEndpoint(
+        'updates.notifications',
+        'https://mobile.qzone.qq.com/get_feeds',
+        'https://h5.qzone.qq.com/',
+        { origin: 'https://h5.qzone.qq.com', userAgent: MOBILE_USER_AGENT }
+    )
+}
+
 export function legacyFeedsEndpoint(userId: QzoneId): TransportEndpoint {
     return readEndpoint(
         'feed.legacy',

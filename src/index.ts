@@ -61,5 +61,6 @@ export type {
     ReplyOptions,
     SessionChangeHandler,
     SessionInfo,
-    UnlikeOptions
+    UnlikeOptions,
+    UpdateCounts
 } from './types.js'

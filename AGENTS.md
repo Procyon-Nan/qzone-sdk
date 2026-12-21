@@ -65,6 +65,7 @@ qzone-sdk/
 │   │   ├── time.ts         # QQ 时间字段与 ISO 时间归一化
 │   │   ├── token.ts        # qzonetoken 安全提取
 │   │   ├── types.ts        # 内部协议动态与动作元数据契约
+│   │   ├── updates.ts      # 未读计数与互动通知解析
 │   │   └── value.ts        # unknown 值和 JSON 对象安全读取
 │   ├── transport/
 │   │   ├── abort.ts        # 请求超时、取消与可中断退避
@@ -101,6 +102,7 @@ qzone-sdk/
 │   │   ├── comments.spec.ts  # 评论节点限流、续页、完整性与取消测试
 │   │   ├── mutation.spec.ts # 评论、点赞、删除和故障语义测试
 │   │   ├── mood-auth.spec.ts # 说说读取鉴权提示及凭据来源测试
+│   │   ├── updates.spec.ts # 未读计数读取与响应校验测试
 │   │   └── publish.spec.ts # 上传、发布、验证及不确定结果测试
 │   ├── protocol/
 │   │   ├── album-comments.spec.ts # 相册评论响应容器、总数与回复归一化测试

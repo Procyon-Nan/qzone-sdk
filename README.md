@@ -16,7 +16,7 @@
 ## 第一阶段范围
 
 - 管理 QQ 登录态、Cookie 和 Token；
-- 读取动态列表和动态详情；
+- 读取动态列表、动态详情和未读计数。
 - 发布正文、图片及 MP4 视频动态；
 - 发表评论；
 - 回复评论；
@@ -149,6 +149,17 @@ HTTP(S) 跳转地址和封面地址。分享页面链接按网页返回，封面
 `getPost()` 仅在动态详情协议通过 HTTP 404 或 QQ 业务码 `-8` 明确报告目标
 不存在时抛出 `QzoneNotFoundError`。该错误不推断动态由谁删除或为何不可访问；
 成功响应中缺少目标动态仍属于 `QzoneParseError`。
+
+## 空间更新
+
+`getUpdateCounts()` 仅读取当前账号的未读计数，可传入 `{ signal }` 取消请求。
+
+```ts
+const { friendPosts, interactions } = await client.getUpdateCounts()
+```
+
+`friendPosts` 对应好友动态，`interactions` 对应「与我相关」的互动，包含点赞。
+浏览好友首页或互动列表会影响计数。判断某条动态是否处理过应使用动态键。
 
 ## 发布动态
 

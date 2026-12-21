@@ -146,6 +146,12 @@ export interface FeedPage {
     readonly nextCursor: string | null
 }
 
+/** 当前账号的未读提示，网页或其他客户端浏览后会变化。 */
+export interface UpdateCounts {
+    readonly friendPosts: number
+    readonly interactions: number
+}
+
 /** 写操作和详情读取可接受的动态目标。 */
 export type PostTarget = PostReference | QzonePost
 
