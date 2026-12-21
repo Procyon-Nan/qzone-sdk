@@ -123,6 +123,8 @@ const post = profile.items[0]
 const detail = post ? await client.getPost({ post }) : null
 ```
 
+`self` 和 `friends` 的首选来源都是当前账号的空间首页，动态按实际发布者归属。需要限定作者时，使用 `profile` 并传入对应账号。
+
 `limit` 的有效范围为 1–20。`nextCursor` 是客户端实例及账号上下文绑定的
 不透明值，只能在同一 `QzoneClient`、同一账号、同一 scope 和同一目标账号
 中继续使用。动态详情会优先复用同一实例中的列表缓存补全缺失字段，但公共
