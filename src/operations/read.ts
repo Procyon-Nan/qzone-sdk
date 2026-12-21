@@ -1,4 +1,3 @@
-import { albumTopic } from '../protocol/types.js'
 import {
     type QzoneError,
     QzoneAuthError,
@@ -26,10 +25,11 @@ import { parseFeedPage } from '../protocol/feed.js'
 import { parseIndexPageHtml, parseProfilePageHtml } from '../protocol/page.js'
 import { assertPayloadSuccess } from '../protocol/payload.js'
 import { parseNotifications, parseUpdateCounts } from '../protocol/updates.js'
-import type {
-    AlbumCommentTarget,
-    ProtocolFeedPage,
-    ProtocolPost
+import {
+    albumTopic,
+    type AlbumCommentTarget,
+    type ProtocolFeedPage,
+    type ProtocolPost
 } from '../protocol/types.js'
 import {
     parseAlbumCommentPage,
@@ -41,9 +41,9 @@ import type { FetchTransport } from '../transport/fetch-transport.js'
 import { isRedirectStatus } from '../transport/redirect.js'
 import type {
     TransportEndpoint,
+    TransportParameters,
     TransportRequestOptions
 } from '../transport/types.js'
-
 import { asRecords, toText } from '../protocol/value.js'
 
 export interface LegacyPagePosition {
@@ -52,28 +52,36 @@ export interface LegacyPagePosition {
     readonly pageSize: number
 }
 
-interface ReadRequestOptions {
-    readonly signal?: AbortSignal
-    readonly fallback?: true
-}
+type ReadRequestOptions = Pick<
+    TransportRequestOptions,
+    'signal' | 'suppressFailureLog'
+>
 
 export class QzoneReadApi {
-    readonly #session: SessionState
-    readonly #transport: FetchTransport
+    constructor(
+        private readonly session: SessionState,
+        private readonly transport: FetchTransport
+    ) {}
 
-    constructor(session: SessionState, transport: FetchTransport) {
-        this.#session = session
-        this.#transport = transport
-    }
-
-    #assertLegacyPayloadSuccess(payload: unknown, endpoint: string): void {
+    async #payload(
+        endpoint: TransportEndpoint,
+        query: TransportParameters,
+        options: ReadRequestOptions
+    ) {
+        const payload = await this.transport.requestData(endpoint, {
+            query,
+            ...options
+        })
         try {
-            assertPayloadSuccess(payload, endpoint)
+            assertPayloadSuccess(payload, endpoint.id)
+            return payload
         } catch (error) {
             if (
+                (endpoint.id === 'feed.legacy' ||
+                    endpoint.id === 'post.detail.legacy') &&
                 error instanceof QzoneAuthError &&
                 error.context?.serviceCode === -3000 &&
-                !this.#session.getCookie('p_skey')
+                !this.session.getCookie('p_skey')
             ) {
                 const hint =
                     '当前会话缺少 p_skey，请重新获取包含 p_skey 的 QQ 空间 Cookie。'
@@ -97,9 +105,9 @@ export class QzoneReadApi {
         const count = 50
         const seen = new Set<string>()
         for (let start = 0; found.size < wanted.size; start += count) {
-            const payload = await this.#transport.requestData(endpoint, {
+            const payload = await this.transport.requestData(endpoint, {
                 query: {
-                    uin: this.#session.accountId,
+                    uin: this.session.accountId,
                     hostUin: author,
                     appid: 4,
                     getMethod: 2,
@@ -119,9 +127,9 @@ export class QzoneReadApi {
             for (const row of rows) {
                 const id = toText(row.vid)
                 seen.add(id)
+                if (!wanted.has(id)) continue
                 const url = normalizeRemoteUrl(row.url)
-                if (wanted.has(id) && url && !isVideoPlayer(url))
-                    found.set(id, url)
+                if (url && !isVideoPlayer(url)) found.set(id, url)
             }
             if (rows.length < count || seen.size === before) break
         }
@@ -130,10 +138,10 @@ export class QzoneReadApi {
 
     async #updateData(
         endpoint: TransportEndpoint,
-        query: TransportRequestOptions['query'],
+        query: TransportParameters,
         signal?: AbortSignal
     ) {
-        const payload = await this.#transport.requestData(endpoint, {
+        const payload = await this.transport.requestData(endpoint, {
             query,
             signal
         })
@@ -170,92 +178,75 @@ export class QzoneReadApi {
 
     async index(
         accountId: QzoneId,
-        options: ReadRequestOptions = {}
-    ): Promise<ProtocolFeedPage> {
-        const response = await this.#transport.request(
+        cursor: string,
+        options: ReadRequestOptions
+    ) {
+        if (cursor) {
+            const payload = await this.#payload(
+                activeFeedsEndpoint(accountId),
+                { attach_info: cursor },
+                options
+            )
+            return parseFeedPage(payload)
+        }
+        const response = await this.transport.request(
             indexEndpoint(accountId),
-            readTransportOptions(options)
+            options
         )
         const page = parseIndexPageHtml(response.text)
-        await this.#session.setToken(accountId, page.token)
+        await this.session.setToken(accountId, page.token)
         return parseFeedPage(page.feed)
     }
 
     async profile(
         userId: QzoneId,
-        options: ReadRequestOptions = {}
-    ): Promise<ProtocolFeedPage> {
-        const response = await this.#transport.request(
-            profileEndpoint(userId),
-            {
-                query: { hostuin: userId, starttime: 0 },
-                ...readTransportOptions(options)
-            }
-        )
-        const page = parseProfilePageHtml(response.text)
-        await this.#session.setToken(userId, page.token)
-        return parseFeedPage(page.feed, userId)
-    }
-
-    async active(
-        accountId: QzoneId,
         cursor: string,
-        signal?: AbortSignal
-    ): Promise<ProtocolFeedPage> {
-        const payload = await this.#transport.requestData(
-            activeFeedsEndpoint(accountId),
-            { query: { attach_info: cursor }, signal }
-        )
-        assertPayloadSuccess(payload, 'feed.active')
-        return parseFeedPage(payload)
-    }
-
-    async profileMore(
-        userId: QzoneId,
-        cursor: string,
-        signal?: AbortSignal
-    ): Promise<ProtocolFeedPage> {
-        const payload = await this.#transport.requestData(
-            profileFeedsEndpoint(userId),
-            {
-                query: {
+        options: ReadRequestOptions
+    ) {
+        if (cursor) {
+            const payload = await this.#payload(
+                profileFeedsEndpoint(userId),
+                {
                     hostuin: userId,
                     res_attach: cursor,
                     res_type: 2,
                     refresh_type: 2,
                     format: 'json'
                 },
-                signal
-            }
-        )
-        assertPayloadSuccess(payload, 'feed.profile.more')
-        return parseFeedPage(payload, userId)
+                options
+            )
+            return parseFeedPage(payload, userId)
+        }
+        const response = await this.transport.request(profileEndpoint(userId), {
+            query: { hostuin: userId, starttime: 0 },
+            ...options
+        })
+        const page = parseProfilePageHtml(response.text)
+        await this.session.setToken(userId, page.token)
+        return parseFeedPage(page.feed, userId)
     }
 
     async legacyFeeds(
         userId: QzoneId,
         position: LegacyPagePosition,
-        options: ReadRequestOptions = {}
+        options: ReadRequestOptions
     ): Promise<ProtocolFeedPage> {
-        const payload = await this.#transport.requestData(
+        const payload = await this.#payload(
             legacyFeedsEndpoint(userId),
             {
-                query: {
-                    uin: userId,
-                    hostUin: userId,
-                    pos: (position.page - 1) * position.pageSize,
-                    num: position.pageSize,
-                    replynum: 100,
-                    callback: '_preloadCallback',
-                    code_version: 1,
-                    format: 'json',
-                    need_comment: 1,
-                    need_private_comment: 1
-                },
-                ...readTransportOptions(options)
-            }
+                uin: userId,
+                hostUin: userId,
+                pos: (position.page - 1) * position.pageSize,
+                num: position.pageSize,
+                replynum: 100,
+                callback: '_preloadCallback',
+                code_version: 1,
+                format: 'json',
+                need_comment: 1,
+                need_private_comment: 1
+            },
+            options
         )
-        this.#assertLegacyPayloadSuccess(payload, 'feed.legacy')
         return parseFeedPage(payload, userId)
     }
 
@@ -264,76 +255,65 @@ export class QzoneReadApi {
         position: LegacyPagePosition,
         signal?: AbortSignal
     ): Promise<ProtocolFeedPage> {
-        const payload = await this.#transport.requestData(
+        const payload = await this.#payload(
             recentFeedsEndpoint(accountId),
             {
-                query: {
-                    uin: accountId,
-                    scope: 0,
-                    view: 1,
-                    filter: 'all',
-                    flag: 1,
-                    applist: 'all',
-                    pagenum: position.page,
-                    aisortEndTime: 0,
-                    aisortOffset: 0,
-                    aisortBeginTime: 0,
-                    begintime: position.beginTime,
-                    format: 'json',
-                    useutf8: 1,
-                    outputhtmlfeed: 1
-                },
-                signal
-            }
+                uin: accountId,
+                scope: 0,
+                view: 1,
+                filter: 'all',
+                flag: 1,
+                applist: 'all',
+                pagenum: position.page,
+                aisortEndTime: 0,
+                aisortOffset: 0,
+                aisortBeginTime: 0,
+                begintime: position.beginTime,
+                format: 'json',
+                useutf8: 1,
+                outputhtmlfeed: 1
+            },
+            { signal }
         )
-        assertPayloadSuccess(payload, 'feed.recent')
         return parseFeedPage(payload)
     }
 
-    async legacyDetail(
+    legacyDetail(
         authorId: QzoneId,
         postId: QzoneId,
-        options: ReadRequestOptions = {}
+        signal?: AbortSignal
     ): Promise<unknown> {
-        const payload = await this.#transport.requestData(
+        return this.#payload(
             legacyDetailEndpoint(authorId, postId),
             {
-                query: {
-                    uin: authorId,
-                    tid: postId,
-                    num: 20,
-                    pos: 0,
-                    not_trunc_con: 1,
-                    format: 'json'
-                },
-                ...readTransportOptions(options)
-            }
+                uin: authorId,
+                tid: postId,
+                num: 20,
+                pos: 0,
+                not_trunc_con: 1,
+                format: 'json'
+            },
+            { signal, suppressFailureLog: shouldFallbackRead }
         )
-        this.#assertLegacyPayloadSuccess(payload, 'post.detail.legacy')
-        return payload
     }
 
-    async h5Detail(post: ProtocolPost, signal?: AbortSignal): Promise<unknown> {
-        const payload = await this.#transport.requestData(
+    h5Detail(post: ProtocolPost, signal?: AbortSignal): Promise<unknown> {
+        return this.#payload(
             h5DetailEndpoint(post.authorId, post.id, post.action.appId),
             {
-                query: {
-                    cellid: post.id,
-                    uin: post.authorId,
-                    appid: post.action.appId,
-                    busi_param: serializeBusinessParameters(
-                        post.action.businessParameters
-                    ),
-                    format: 'json',
-                    count: 20,
-                    refresh_type: 31,
-                    subid: post.action.batchId ?? ''
-                },
-                signal
-            }
+                cellid: post.id,
+                uin: post.authorId,
+                appid: post.action.appId,
+                busi_param: serializeBusinessParameters(
+                    post.action.businessParameters
+                ),
+                format: 'json',
+                count: 20,
+                refresh_type: 31,
+                subid: post.action.batchId ?? ''
+            },
+            { signal }
         )
-        assertPayloadSuccess(payload, 'post.detail.h5')
-        return payload
     }
 
     async albumComments(
@@ -345,9 +325,9 @@ export class QzoneReadApi {
     ): Promise<AlbumCommentPage> {
         const endpoint = albumCommentsEndpoint(authorId)
         const cmtType = target.kind === 'batch' ? 4 : 0
-        const payload = await this.#transport.requestData(endpoint, {
+        const payload = await this.transport.requestData(endpoint, {
             query: {
-                uin: this.#session.accountId,
+                uin: this.session.accountId,
                 hostUin: authorId,
                 topicId: albumTopic(target),
                 albumId: target.albumId,
@@ -372,12 +352,12 @@ export class QzoneReadApi {
         userId: QzoneId,
         signal?: AbortSignal
     ): Promise<ProtocolFeedPage | null> {
-        if (this.#session.getToken(userId)) {
+        if (this.session.getToken(userId)) {
             return null
         }
-        return userId === this.#session.accountId
-            ? this.index(userId, { signal })
-            : this.profile(userId, { signal })
+        return userId === this.session.accountId
+            ? this.index(userId, '', { signal })
+            : this.profile(userId, '', { signal })
     }
 
     logReadFallback(
@@ -385,7 +365,7 @@ export class QzoneReadApi {
         fallbackEndpoint: string,
         error: QzoneError
     ): void {
-        this.#transport.logReadFallback(endpoint, fallbackEndpoint, error)
+        this.transport.logReadFallback(endpoint, fallbackEndpoint, error)
     }
 }
 
@@ -404,15 +384,6 @@ export function shouldFallbackRead(error: unknown): error is QzoneError {
     }
     const status = error.context?.statusCode ?? 0
     return isRedirectStatus(status) || status >= 500
-}
-
-function readTransportOptions(
-    options: ReadRequestOptions
-): Pick<TransportRequestOptions, 'signal' | 'suppressFailureLog'> {
-    return {
-        signal: options.signal,
-        suppressFailureLog: options.fallback ? shouldFallbackRead : undefined
-    }
 }
 
 function serializeBusinessParameters(

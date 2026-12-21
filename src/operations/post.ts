@@ -111,10 +111,7 @@ export class PostOperations {
             try {
                 return await this.#detailResponse(
                     post,
-                    this.read.legacyDetail(post.authorId, post.id, {
-                        signal,
-                        fallback: true
-                    })
+                    this.read.legacyDetail(post.authorId, post.id, signal)
                 )
             } catch (error) {
                 if (!shouldFallbackRead(error)) throw error

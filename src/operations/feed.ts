@@ -143,28 +143,24 @@ export class FeedOperations {
                 : undefined
         const options = {
             signal,
-            fallback: fallback ? (true as const) : undefined
+            suppressFailureLog: fallback ? shouldFallbackRead : undefined
         }
         let page: ProtocolFeedPage
         try {
             switch (source) {
                 case 'feed.index':
-                    page = backendCursor
-                        ? await this.read.active(
-                              targetId,
-                              backendCursor,
-                              signal
-                          )
-                        : await this.read.index(targetId, options)
+                    page = await this.read.index(
+                        targetId,
+                        backendCursor,
+                        options
+                    )
                     break
                 case 'feed.profile':
-                    page = backendCursor
-                        ? await this.read.profileMore(
-                              targetId,
-                              backendCursor,
-                              signal
-                          )
-                        : await this.read.profile(targetId, options)
+                    page = await this.read.profile(
+                        targetId,
+                        backendCursor,
+                        options
+                    )
                     break
                 case 'feed.legacy':
                     page = await this.read.legacyFeeds(
