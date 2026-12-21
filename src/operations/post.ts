@@ -13,6 +13,7 @@ import {
 import type { ProtocolPost } from '../protocol/types.js'
 import { postIdentity, readLocator, toPublicPost } from '../protocol/types.js'
 import type {
+    FeedPage,
     GetPostOptions,
     PostReference,
     PostTarget,
@@ -21,6 +22,12 @@ import type {
 } from '../types.js'
 import { PostCache } from './post-cache.js'
 import { QzoneReadApi, shouldFallbackRead } from './read.js'
+
+export interface PostLookup {
+    readonly base: ProtocolPost
+    readonly cached: ProtocolPost | undefined
+    readonly key: string | undefined
+}
 
 export class PostOperations {
     constructor(
@@ -33,7 +40,7 @@ export class PostOperations {
         comments,
         signal
     }: GetPostOptions): Promise<QzonePost> {
-        const detail = await this.resolvePost(post, signal, true)
+        const detail = await this.resolvePost(this.locate(post), signal)
         const snapshot =
             comments === 'all'
                 ? await this.withComments(detail, signal)
@@ -53,10 +60,7 @@ export class PostOperations {
     async getPublishedDetail(
         target: PostReference
     ): Promise<ProtocolPost | null> {
-        const base =
-            this.cache.get(target.authorId, target.id) ??
-            protocolPostFromTarget(target, normalizePostTarget(target))
-        const raw = await this.#readDetail(base)
+        const raw = await this.#readDetail(this.locate(target).base)
         const detail = parseProtocolPost(raw, '', 'detail')
         if (detail.id !== target.id || detail.authorId !== target.authorId)
             return null
@@ -82,26 +86,35 @@ export class PostOperations {
         })
     }
 
-    getCachedPost(post: PostTarget): ProtocolPost | undefined {
+    locate(post: PostTarget): PostLookup {
         const target = normalizePostTarget(post)
-        return this.cache.get(target.authorId, target.id, post.key)
+        const cached = this.cache.get(target.authorId, target.id, post.key)
+        return {
+            base: cached ?? protocolPostFromTarget(post, target),
+            cached,
+            key: cached ? postIdentity(cached) : post.key
+        }
+    }
+
+    fromPage({ base, key }: PostLookup, page: FeedPage) {
+        const post = this.cache.get(base.authorId, base.id, key)
+        if (!post) return
+        const identity = key ?? postIdentity(post)
+        if (page.items.some((item) => item.key === identity)) return post
     }
 
     async resolvePost(
-        post: PostTarget,
-        signal?: AbortSignal,
-        refresh = false
+        { base, key }: PostLookup,
+        signal?: AbortSignal
     ): Promise<ProtocolPost> {
-        const target = normalizePostTarget(post)
-        const cached = this.cache.get(target.authorId, target.id, post.key)
-        if (cached && !refresh) {
-            return cached
-        }
-        const base = cached ?? protocolPostFromTarget(post, target)
         const merged = mergeProtocolPost(
             base,
             await this.#readDetail(base, signal)
         )
+        if (key !== undefined && merged.action.appId !== base.action.appId)
+            throw new QzoneParseError('详情返回的动态类型与引用不一致', {
+                context: { operation: 'post.detail' }
+            })
         this.cache.set(merged)
         return merged
     }

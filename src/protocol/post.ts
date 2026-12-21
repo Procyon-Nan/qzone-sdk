@@ -54,14 +54,15 @@ export function parseProtocolPost(
     const common =
         firstRecord(raw, ['common', 'comm', 'cell_comm', 'cellComm']) ?? {}
     const author = resolvePostAuthor(raw)
-    const authorId = author.id || defaultAuthorId
-    const id = extractPostId(raw)
-    const previous = list?.action
+    const authorId = list?.authorId ?? (author.id || defaultAuthorId)
+    const id = list?.id ?? extractPostId(raw)
     const appId =
         toInteger(common.appid) ||
-        toInteger(Object.hasOwn(raw, 'appid') ? raw.appid : previous?.appId) ||
+        toInteger(raw.appid) ||
         toInteger(extractMarkupAttribute(raw, 'data-appid')) ||
+        list?.action.appId ||
         311
+    const previous = list?.action.appId === appId ? list.action : undefined
     const operation = firstRecord(raw, ['operation', 'cell_operation']) ?? {}
     const parameters = asRecord(operation.busi_param) ?? {}
     const businessParameters =
@@ -114,17 +115,14 @@ export function parseProtocolPost(
             ]) ?? author.fields.logimg
         ) || list?.authorAvatarUrl
     const share = appId === 202 ? parseShareCard(raw) : undefined
-    const media = parseMedia(raw, {
-        postId: list?.id ?? id,
-        authorId: list?.authorId ?? authorId
-    })
+    const media = parseMedia(raw, { postId: id, authorId })
     const snapshot = parseCommentSnapshot(raw)
     // 相册动态的评论由独立接口核对。
     const commentsComplete =
         source === 'detail' && appId !== 4 && snapshot.complete
     return Object.freeze({
-        id: list?.id ?? id,
-        authorId: list?.authorId ?? authorId,
+        id,
+        authorId,
         authorNickname:
             extractNickname(author.fields, author.user, authorId) ||
             list?.authorNickname ||
@@ -182,10 +180,10 @@ function resolveAlbum(
     parameters: ProtocolRecord,
     previous?: ProtocolPostAction
 ) {
-    if (appId !== 4 && !previous?.batchId && !previous?.albumComments) return {}
+    if (appId !== 4) return {}
     const id = firstRecord(raw, ['id', 'cell_id'])
     const subid = toText(id?.subid).trim()
-    const reported = appId === 4 && subid && subid !== '0' ? subid : undefined
+    const reported = subid && subid !== '0' ? subid : undefined
     const batchId = previous?.batchId ?? reported
     const target = previous?.albumComments
     if (
@@ -199,16 +197,13 @@ function resolveAlbum(
     }
 
     // 已知评论目标时，仍须核对未返回 subid 的详情中提供的素材定位。
-    const detail =
-        appId === 4 || (!target && batchId)
-            ? albumComments(
-                  raw,
-                  source,
-                  id,
-                  parameters,
-                  target ? reported : batchId
-              )
-            : undefined
+    const detail = albumComments(
+        raw,
+        source,
+        id,
+        parameters,
+        target ? reported : batchId
+    )
     if (
         target &&
         detail &&

@@ -50,7 +50,9 @@ export class CommentOperations {
         if (!Number.isSafeInteger(limit) || limit < 1) {
             throw new QzoneValidationError('评论列表 limit 必须是正安全整数')
         }
-        const detail = await this.posts.resolvePost(post, signal)
+        const lookup = this.posts.locate(post)
+        const detail =
+            lookup.cached ?? (await this.posts.resolvePost(lookup, signal))
         throwIfAborted(signal)
         const context = `${limit}:${postIdentity(detail)}`
         const previous = cursor

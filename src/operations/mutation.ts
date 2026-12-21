@@ -16,12 +16,15 @@ import type {
     LikeMutationResult,
     LikeOptions,
     PostMutationResult,
-    PostTarget,
     QzoneComment,
     ReplyOptions
 } from '../types.js'
 import type { FeedOperations } from './feed.js'
-import { normalizeAccountId, type PostOperations } from './post.js'
+import {
+    normalizeAccountId,
+    type PostLookup,
+    type PostOperations
+} from './post.js'
 import { shouldFallbackRead } from './read.js'
 import {
     mutationStatus,
@@ -42,7 +45,9 @@ export class MutationOperations {
     async comment(options: CommentOptions): Promise<CommentMutationResult> {
         const { post, content, signal } = checkedOptions(options)
         assertContent(content, '评论')
-        const target = await this.#resolvePost(post, signal)
+        const lookup = this.posts.locate(post)
+        const target =
+            lookup.cached ?? (await this.#resolvePost(lookup, signal))
         return this.#writeComment(target, content, signal)
     }
 
@@ -50,7 +55,8 @@ export class MutationOperations {
         const { post, content, comment, signal } = checkedOptions(options)
         assertContent(content, '回复')
         const expected = normalizeReplyTarget(comment)
-        const cached = this.posts.getCachedPost(post)
+        const lookup = this.posts.locate(post)
+        const { cached } = lookup
         if (
             cached &&
             cached.action.appId !== 4 &&
@@ -63,7 +69,7 @@ export class MutationOperations {
         let target =
             cached?.action.appId === 4
                 ? cached
-                : await this.#resolvePost(post, signal, true)
+                : await this.#resolvePost(lookup, signal)
         if (target.action.appId === 4) {
             if (target.action.albumComments?.kind !== 'batch')
                 throw new QzoneValidationError(
@@ -141,7 +147,7 @@ export class MutationOperations {
         liked: boolean
     ): Promise<LikeMutationResult> {
         const { post, signal } = checkedOptions(options)
-        const current = await this.#resolvePost(post, signal, true)
+        const current = await this.#resolvePost(this.posts.locate(post), signal)
         if (current.liked === liked)
             return Object.freeze({
                 outcome: 'already-applied',
@@ -167,14 +173,13 @@ export class MutationOperations {
     ): Promise<PostMutationResult> {
         const { post, signal } = checkedOptions(options)
         const accountId = this.session.accountId
-        const cached = this.posts.getCachedPost(post)
-        if (post.authorId.trim() !== accountId)
+        const lookup = this.posts.locate(post)
+        const { cached } = lookup
+        if (lookup.base.authorId !== accountId)
             throw new QzoneValidationError('只能删除当前账号发布的动态')
         const target = cached?.createdAt
             ? cached
-            : await this.#resolvePost(post, signal, true)
-        if (target.authorId !== accountId)
-            throw new QzoneValidationError('只能删除当前账号发布的动态')
+            : await this.#resolvePost(lookup, signal)
         if (!target.createdAt)
             throw new QzoneValidationError('无法确认动态真实创建时间，拒绝删除')
         const createdAt = Math.floor(Date.parse(target.createdAt) / 1_000)
@@ -188,12 +193,11 @@ export class MutationOperations {
     }
 
     async #resolvePost(
-        post: PostTarget,
-        signal?: AbortSignal,
-        refresh = false
+        lookup: PostLookup,
+        signal?: AbortSignal
     ): Promise<ProtocolPost> {
         try {
-            return await this.posts.resolvePost(post, signal, refresh)
+            return await this.posts.resolvePost(lookup, signal)
         } catch (error) {
             if (
                 !shouldFallbackRead(error) &&
@@ -203,17 +207,14 @@ export class MutationOperations {
                 )
             )
                 throw error
-            const userId = post.authorId.trim()
+            const userId = lookup.base.authorId
             const page = await this.feeds.listFeeds(
                 userId === this.session.accountId
                     ? { scope: 'self', limit: 20, signal }
                     : { scope: 'profile', userId, limit: 20, signal }
             )
-            const resolved = this.posts.getCachedPost(post)
-            if (resolved) {
-                const key = postIdentity(resolved)
-                if (page.items.some((item) => item.key === key)) return resolved
-            }
+            const resolved = this.posts.fromPage(lookup, page)
+            if (resolved) return resolved
             throw error
         }
     }
