@@ -23,10 +23,11 @@ export function isQqHttpsUrl(url: URL): boolean {
 export function buildUrl(
     endpoint: TransportEndpoint,
     query: TransportRequestOptions['query'],
-    session: SessionState
+    session: SessionState,
+    redirect?: URL
 ): URL {
-    const url = new URL(endpoint.url)
-    if (!isQqHttpsUrl(url)) {
+    const url = redirect ?? new URL(endpoint.url)
+    if (!redirect && !isQqHttpsUrl(url)) {
         throw new QzoneValidationError(
             'Transport endpoint 必须使用 QQ HTTPS 域名'
         )
@@ -39,7 +40,7 @@ export function buildUrl(
         if (!gtk) throw new QzoneAuthError('Cookie 无法计算 g_tk')
         params.set('g_tk', String(gtk))
     }
-    if (endpoint.tokenAccountId) {
+    if (endpoint.tokenAccountId && !params.has('qzonetoken')) {
         const token = session.getToken(endpoint.tokenAccountId)
         if (!token) throw new QzoneAuthError('QQ 空间请求缺少 qzonetoken')
         params.set('qzonetoken', token)
@@ -72,8 +73,10 @@ function appendParameters(
     target: URLSearchParams,
     values: TransportParameters
 ): URLSearchParams {
+    const preserve = target.size > 0
     for (const [key, value] of Object.entries(values)) {
-        if (value != null) target.append(key, String(value))
+        if (value != null && !(preserve && target.has(key)))
+            target.append(key, String(value))
     }
     return target
 }

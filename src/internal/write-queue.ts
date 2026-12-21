@@ -28,8 +28,8 @@ export class WriteQueue {
             }
             const queued: QueuedWrite = {
                 run: async () => {
-                    signal?.removeEventListener('abort', onAbort)
                     try {
+                        signal?.removeEventListener('abort', onAbort)
                         if (signal?.aborted) throw writeCancelled()
                         resolve(await run())
                     } catch (error) {
@@ -50,8 +50,8 @@ export class WriteQueue {
                     )
                 }
             }
-            this.#pending.add(queued)
             signal?.addEventListener('abort', onAbort, { once: true })
+            this.#pending.add(queued)
             if (!this.#active) this.#startNext()
         })
     }

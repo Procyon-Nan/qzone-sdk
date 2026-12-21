@@ -49,7 +49,7 @@ afterEach(() => {
 })
 
 it('carries the query and updated cookies across QQ redirects', async () => {
-    const { transport, calls } = setup([
+    const { transport, calls, session } = setup([
         redirect('/next'),
         redirect('https://mobile.qzone.qq.com/final'),
         jsonResponse({ ok: true })
@@ -59,7 +59,7 @@ it('carries the query and updated cookies across QQ redirects', async () => {
     const final = new URL(calls[2]!.url)
     expect(final.origin).toBe('https://mobile.qzone.qq.com')
     expect(final.searchParams.get('qzonetoken')).toBe('token')
-    expect(final.searchParams.has('g_tk')).toBe(true)
+    expect(final.searchParams.get('g_tk')).toBe(String(session.gtk))
 })
 
 it('persists an accepted like redirect exactly once without posting again', async () => {

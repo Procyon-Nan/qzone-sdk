@@ -130,12 +130,11 @@ export class FetchTransport {
 
     async #send(
         endpoint: TransportEndpoint,
-        initial: URL,
+        url: URL,
         options: TransportRequestOptions
     ): Promise<TransportResponse> {
-        let url = initial
+        throwIfAborted(options.signal, endpoint.id)
         for (let redirects = 0; ; redirects++) {
-            throwIfAborted(options.signal, endpoint.id)
             const request = buildRequest(endpoint, options, this.#session)
             const response = await withRequestTimeout(
                 options.signal,
@@ -178,11 +177,10 @@ export class FetchTransport {
                 this.#session.accountId
             )
             if (!target) return response
-            for (const [key, value] of initial.searchParams) {
-                if (!target.searchParams.has(key))
-                    target.searchParams.set(key, value)
+            if (options.signal?.aborted) {
+                throw new AttemptFailure('cancelled', options.signal.reason)
             }
-            url = target
+            url = buildUrl(endpoint, options.query, this.#session, target)
         }
     }
 

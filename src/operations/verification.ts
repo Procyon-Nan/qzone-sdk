@@ -22,8 +22,7 @@ export async function verifyComment(
     threadRoot: CommentReference | null,
     replyToUserId: string | null,
     receiptId: string | null,
-    sentAt: number,
-    signal?: AbortSignal
+    sentAt: number
 ): Promise<QzoneComment | null> {
     const accountId = session.accountId
     if (!accountId) {
@@ -61,7 +60,7 @@ export async function verifyComment(
             createdAt <= latestAllowed
         )
     }
-    return verifyPost(posts, { post, comments: 'all', signal }, (value) => {
+    return verifyPost(posts, { post, comments: 'all' }, (value) => {
         const found = value.comments.filter(matches)
         return found.length === 1 ? found[0] : undefined
     })
@@ -80,7 +79,6 @@ async function verifyPost<T>(
             const match = select(await posts.getPost(request))
             if (match !== undefined) return match
         } catch {
-            if (request.signal?.aborted) return null
             // Verification never makes an already-sent write retryable.
         }
     }

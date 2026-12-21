@@ -428,30 +428,36 @@ describe('social mutation operations', () => {
         expect(fake.calls).toHaveLength(2)
     })
 
-    it('does not send an uncertain reply twice', async () => {
-        const now = epochSeconds()
-        const parent = comment('parent', '30003', 'original', now)
-        const stale = detail(post({ time: now, comments: [parent] }))
+    it('verifies a comment after aborting the submitted request', async () => {
+        const controller = new AbortController()
         const fake = createFakeFetch([
-            stale,
+            detail(post()),
             () => {
-                throw new Error('connection reset')
+                controller.abort()
+                return jsonResponse({ code: 0 })
             },
-            stale,
-            stale,
-            stale
+            detail(
+                post({
+                    comments: [
+                        comment('posted', '10001', 'sent', epochSeconds())
+                    ]
+                })
+            )
         ])
-
-        const result = await createClient(fake.fetch).reply({
+        const result = await createClient(fake.fetch).comment({
             post: reference(),
-            comment: { id: 'parent', authorId: '30003' },
-            content: 'uncertain reply'
+            content: 'sent',
+            signal: controller.signal
         })
-
-        expect(result).toEqual({ outcome: 'unknown' })
-        expect(
-            fake.calls.filter((request) => request.method === 'POST')
-        ).toHaveLength(1)
+        expect(result).toMatchObject({
+            outcome: 'verified',
+            comment: { id: 'posted' }
+        })
+        expect(fake.calls.map((call) => call.method)).toEqual([
+            'GET',
+            'POST',
+            'GET'
+        ])
     })
 
     it('returns already-applied when the current like state matches', async () => {

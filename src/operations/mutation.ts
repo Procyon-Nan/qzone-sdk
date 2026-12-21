@@ -241,8 +241,7 @@ export class MutationOperations {
             reply?.threadRoot ?? null,
             reply?.replyToUser?.id ?? null,
             receipt?.id ?? null,
-            sentAt,
-            signal
+            sentAt
         )
         if (comment) {
             return commentMutationResult('verified', receipt?.message, comment)
