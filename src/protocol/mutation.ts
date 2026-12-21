@@ -1,4 +1,4 @@
-import { assertPayloadSuccess, payloadRecords } from './payload.js'
+import { receiptRecords } from './payload.js'
 import { firstValue, toText } from './value.js'
 
 export interface MutationReceipt {
@@ -10,10 +10,9 @@ export function parseMutationReceipt(
     value: unknown,
     endpoint: string
 ): MutationReceipt {
-    assertPayloadSuccess(value, endpoint)
     let id = ''
     let message = ''
-    for (const record of payloadRecords(value)) {
+    for (const record of receiptRecords(value, endpoint)) {
         id ||= toText(firstValue(record, ['commentid', 'commentId'])).trim()
         message ||= toText(firstValue(record, ['msg', 'message'])).trim()
     }

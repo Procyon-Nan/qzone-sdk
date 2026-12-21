@@ -2,14 +2,26 @@ import { QzoneParseError } from '../errors.js'
 
 const MAX_LITERAL_LENGTH = 1_000_000
 const MAX_LITERAL_DEPTH = 64
+const ESCAPES: Readonly<Record<string, string>> = {
+    '0': '\0',
+    b: '\b',
+    f: '\f',
+    n: '\n',
+    r: '\r',
+    t: '\t',
+    v: '\v'
+}
 
-export function parseJavaScriptLiteral(value: string): unknown {
-    if (value.length > MAX_LITERAL_LENGTH) {
+export function parseJavaScriptLiteral(
+    value: string,
+    mode: 'full' | 'prefix' = 'full'
+): unknown {
+    if (mode === 'full' && value.length > MAX_LITERAL_LENGTH) {
         throw new QzoneParseError('QQ 空间响应字面量过大')
     }
 
     try {
-        return new LiteralParser(value).parse()
+        return new LiteralParser(value.slice(0, MAX_LITERAL_LENGTH)).parse(mode)
     } catch (cause) {
         if (cause instanceof QzoneParseError) {
             throw cause
@@ -28,8 +40,9 @@ class LiteralParser {
         this.#source = source
     }
 
-    parse(): unknown {
+    parse(mode: 'full' | 'prefix'): unknown {
         const value = this.#parseValue(0)
+        if (mode === 'prefix') return value
         this.#skipTrivia()
         if (this.#offset !== this.#source.length) {
             this.#fail()
@@ -165,17 +178,8 @@ class LiteralParser {
 
             const escape = this.#source[this.#offset]
             this.#offset += 1
-            const simple: Readonly<Record<string, string>> = {
-                '0': '\0',
-                b: '\b',
-                f: '\f',
-                n: '\n',
-                r: '\r',
-                t: '\t',
-                v: '\v'
-            }
-            if (escape && Object.hasOwn(simple, escape)) {
-                result += simple[escape]
+            if (escape && Object.hasOwn(ESCAPES, escape)) {
+                result += ESCAPES[escape]
             } else if (escape === 'x') {
                 result += this.#parseCodePoint(2)
             } else if (escape === 'u') {

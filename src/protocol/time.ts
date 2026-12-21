@@ -74,11 +74,13 @@ const MIN_SECONDS = 1_100_000_000
 const MAX_SECONDS = 4_102_444_800
 
 export function parseQzoneTimestamp(value: unknown): string | null {
-    const numeric = normalizeSeconds(value)
+    const raw = toText(value).trim()
+    if (!raw) return null
+    const numeric = normalizeSeconds(raw)
     if (numeric !== null) {
         return new Date(numeric * 1_000).toISOString()
     }
-    const text = htmlToText(toText(value)).replace(/\s+/gu, ' ').trim()
+    const text = htmlToText(raw).replace(/\s+/gu, ' ')
     const match =
         /(?<year>20\d{2})[年/-](?<month>\d{1,2})[月/-](?<day>\d{1,2})日?\s+(?<hour>\d{1,2}):(?<minute>\d{2})(?::(?<second>\d{2}))?/u.exec(
             text
@@ -87,9 +89,6 @@ export function parseQzoneTimestamp(value: unknown): string | null {
         return null
     }
     const { year, month, day, hour, minute, second = '0' } = match.groups
-    if (!year || !month || !day || !hour || !minute) {
-        return null
-    }
     const yearNumber = Number(year)
     const monthNumber = Number(month)
     const dayNumber = Number(day)
@@ -118,23 +117,30 @@ export function parseQzoneTimestamp(value: unknown): string | null {
     return new Date(localTimestamp - 8 * 60 * 60 * 1_000).toISOString()
 }
 
-export function extractCreatedAt(value: unknown): string | null {
-    const root = asRecord(value)
-    if (!root) {
+export function extractCreatedAt(root: ProtocolRecord): string | null {
+    const sources: ProtocolRecord[] = []
+    function explicit(record: ProtocolRecord, depth: number): string | null {
+        sources.push(record)
+        const timestamp = parseQzoneTimestamp(firstValue(record, EXPLICIT_KEYS))
+        if (timestamp || depth === 0) return timestamp
+        for (const key of CONTAINER_KEYS) {
+            const child = asRecord(record[key])
+            if (!child) continue
+            const nested = explicit(child, depth - 1)
+            if (nested) return nested
+        }
         return null
     }
-    const sources = collectSources(root)
-    for (const keys of [EXPLICIT_KEYS, GENERIC_KEYS]) {
-        for (const source of sources) {
-            const timestamp = parseQzoneTimestamp(firstValue(source, keys))
-            if (timestamp) {
-                return timestamp
-            }
-        }
+    const timestamp = explicit(root, 2)
+    if (timestamp) return timestamp
+    for (const source of sources) {
+        const generic = parseQzoneTimestamp(firstValue(source, GENERIC_KEYS))
+        if (generic) return generic
     }
     for (const source of sources) {
         for (const key of MARKUP_KEYS) {
             const markup = toText(source[key])
+            if (!markup.includes('=')) continue
             for (const attribute of ATTRIBUTE_KEYS) {
                 const timestamp = parseQzoneTimestamp(
                     extractHtmlAttribute(markup, attribute)
@@ -148,31 +154,8 @@ export function extractCreatedAt(value: unknown): string | null {
     return null
 }
 
-function collectSources(root: ProtocolRecord): readonly ProtocolRecord[] {
-    const result: ProtocolRecord[] = []
-    const seen = new Set<ProtocolRecord>()
-    const add = (record: ProtocolRecord, depth: number): void => {
-        if (seen.has(record)) {
-            return
-        }
-        seen.add(record)
-        result.push(record)
-        if (depth === 0) {
-            return
-        }
-        for (const key of CONTAINER_KEYS) {
-            const child = asRecord(record[key])
-            if (child) {
-                add(child, depth - 1)
-            }
-        }
-    }
-    add(root, 2)
-    return result
-}
-
-function normalizeSeconds(value: unknown): number | null {
-    let timestamp = Number(toText(value).trim())
+function normalizeSeconds(value: string): number | null {
+    let timestamp = Number(value)
     if (!Number.isFinite(timestamp) || timestamp <= 0) {
         return null
     }

@@ -53,7 +53,7 @@ qzone-sdk/
 │   │   ├── comment.ts      # 评论与嵌套回复归一化
 │   │   ├── endpoints.ts    # Feed、详情与读写端点描述
 │   │   ├── feed.ts         # Feed 容器、列表和分页元数据解析
-│   │   ├── html.ts         # HTML 文本、属性和脚本安全提取
+│   │   ├── html.ts         # HTML 文本与属性提取
 │   │   ├── image.ts        # 发布图片复制、签名与尺寸校验
 │   │   ├── media-url.ts    # 媒体 URL、类型和图片身份辅助
 │   │   ├── media.ts        # 图片、视频、音频和文件归一化
@@ -65,7 +65,6 @@ qzone-sdk/
 │   │   ├── share.ts        # 移动端外链分享卡片解析
 │   │   ├── publish.ts      # 图片上传与动态发布响应解析
 │   │   ├── time.ts         # QQ 时间字段与 ISO 时间归一化
-│   │   ├── token.ts        # qzonetoken 安全提取
 │   │   ├── types.ts        # 内部协议动态与动作元数据契约
 │   │   ├── updates.ts      # 未读计数与互动通知解析
 │   │   └── value.ts        # unknown 值和 JSON 对象安全读取
@@ -109,12 +108,10 @@ qzone-sdk/
 │   │   ├── album-comments.spec.ts # 相册评论响应容器、总数与回复归一化测试
 │   │   ├── comment.spec.ts # 评论与嵌套回复解析测试
 │   │   ├── feed.spec.ts    # Feed、动态和公共映射测试
-│   │   ├── html.spec.ts    # HTML 与 qzonetoken 解析测试
 │   │   ├── image.spec.ts   # 发布图片签名、尺寸与复制测试
 │   │   ├── media.spec.ts   # 媒体识别、去重与归属测试
-│   │   ├── mutation.spec.ts # 社交写操作响应解析测试
 │   │   ├── page.spec.ts    # index/profile 页面字面量解析测试
-│   │   ├── payload.spec.ts # 业务码与登录态失效检测测试
+│   │   ├── payload.spec.ts # 业务码、登录态和嵌套写入回执测试
 │   │   └── time.spec.ts    # 时间字段和范围测试
 │   ├── transport/
 │   │   └── response.spec.ts # JSON、JSONP 与错误响应测试

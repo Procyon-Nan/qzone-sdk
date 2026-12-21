@@ -1,15 +1,8 @@
 import { QzoneParseError } from '../errors.js'
 import type { PreparedPublishImage } from './image.js'
-import { assertPayloadSuccess, payloadRecords } from './payload.js'
+import { receiptRecords } from './payload.js'
 
 export interface UploadedPhoto {
-    readonly albumId: string
-    readonly lloc: string
-    readonly sloc: string
-    readonly type: string
-    readonly height: string
-    readonly width: string
-    readonly url: string
     readonly picBo: string
     readonly richval: string
 }
@@ -23,8 +16,7 @@ export function parseUploadedPhoto(
     value: unknown,
     image: PreparedPublishImage
 ): UploadedPhoto {
-    assertPayloadSuccess(value, 'post.image.upload')
-    const records = payloadRecords(value)
+    const records = receiptRecords(value, 'post.image.upload')
     const albumId = firstText(records, ['albumid', 'albumId'])
     const lloc = firstText(records, ['lloc', 'LLoc'])
     const sloc = firstText(records, ['sloc', 'SLoc'])
@@ -37,19 +29,10 @@ export function parseUploadedPhoto(
     const type = firstText(records, ['type']) || String(image.qqType)
     const height = firstText(records, ['height', 'h']) || String(image.height)
     const width = firstText(records, ['width', 'w']) || String(image.width)
-    const url =
-        firstText(records, ['url', 'origin_url', 'originUrl', 'pre']) || ''
-    const picBo =
-        firstText(records, ['pic_bo', 'picBo']) || extractPicBo(url) || ''
+    const url = firstText(records, ['url', 'origin_url', 'originUrl', 'pre'])
+    const picBo = firstText(records, ['pic_bo', 'picBo']) || extractPicBo(url)
 
     return Object.freeze({
-        albumId,
-        lloc,
-        sloc,
-        type,
-        height,
-        width,
-        url,
         picBo,
         richval: `,${albumId},${lloc},${sloc},${type},${height},${width},,${height},${width}`
     })
@@ -100,8 +83,7 @@ export function publishMediaForm(
 }
 
 export function parsePublishReceipt(value: unknown): PublishReceipt {
-    assertPayloadSuccess(value, 'post.publish')
-    const records = payloadRecords(value)
+    const records = receiptRecords(value, 'post.publish')
     if (records.length === 0) {
         throw new QzoneParseError('动态发布响应格式异常', {
             context: { endpoint: 'post.publish' }
@@ -121,15 +103,8 @@ function firstText(
 ): string {
     for (const record of records) {
         for (const key of keys) {
-            if (!Object.hasOwn(record, key)) {
-                continue
-            }
             const value = record[key]
-            if (
-                typeof value === 'string' ||
-                typeof value === 'number' ||
-                typeof value === 'bigint'
-            ) {
+            if (typeof value === 'string' || typeof value === 'number') {
                 const text = String(value).trim()
                 if (text) {
                     return text

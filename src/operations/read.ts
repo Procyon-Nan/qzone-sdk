@@ -44,7 +44,7 @@ import type {
     TransportRequestOptions
 } from '../transport/types.js'
 
-import { asRecord, asRecords, toText } from '../protocol/value.js'
+import { asRecords, toText } from '../protocol/value.js'
 
 export interface LegacyPagePosition {
     readonly page: number
@@ -113,8 +113,8 @@ export class QzoneReadApi {
                 },
                 signal
             })
-            assertPayloadSuccess(payload, endpoint.id)
-            const rows = asRecords(asRecord(asRecord(payload)?.data)?.Videos)
+            const data = assertPayloadSuccess(payload, endpoint.id)
+            const rows = asRecords(data?.Videos)
             const before = seen.size
             for (const row of rows) {
                 const id = toText(row.vid)
@@ -137,8 +137,7 @@ export class QzoneReadApi {
             query,
             signal
         })
-        assertPayloadSuccess(payload, endpoint.id)
-        const data = asRecord(asRecord(payload)?.data)
+        const data = assertPayloadSuccess(payload, endpoint.id)
         if (!data)
             throw new QzoneParseError('缺少空间更新数据', {
                 context: { endpoint: endpoint.id }

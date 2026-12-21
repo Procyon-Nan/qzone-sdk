@@ -51,6 +51,7 @@ export function extractHtmlAttribute(
     markup: string,
     attribute: string
 ): string {
+    if (!markup) return ''
     const escaped = attribute.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
     const pattern = new RegExp(
         `\\b${escaped}\\s*=\\s*(?:(["'])(.*?)\\1|([^\\s"'<>\u0060]+))`,
@@ -67,10 +68,4 @@ export function extractClassText(markup: string, className: string): string {
         'isu'
     )
     return htmlToText(pattern.exec(markup)?.groups?.body ?? '')
-}
-
-export function extractScripts(html: string): readonly string[] {
-    return [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/giu)].map(
-        (match) => match[1] ?? ''
-    )
 }

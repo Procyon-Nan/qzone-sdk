@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { QzoneParseError } from '../../src/index.js'
+import { QzoneParseError } from '../../src/errors.js'
 import {
     parseIndexPageHtml,
     parseProfilePageHtml
@@ -45,11 +45,13 @@ describe('Qzone page HTML parsing', () => {
         })
     })
 
-    it('rejects executable expressions instead of evaluating them', () => {
+    it('rejects expressions in both the feed and the token', () => {
         expect(() =>
             parseIndexPageHtml(pageHtml('{feedpage: buildFeed()}'))
         ).toThrow(QzoneParseError)
-        expect(globalThis).not.toHaveProperty('buildFeed')
+        expect(() =>
+            parseIndexPageHtml(pageHtml('{}').replace('"abc123"', 'userToken'))
+        ).toThrow(QzoneParseError)
     })
 })
 
