@@ -4,10 +4,13 @@ import {
     QzoneNotFoundError,
     QzoneValidationError
 } from '../errors.js'
-import type { Notification, NotificationTarget } from '../protocol/updates.js'
+import {
+    commentNotificationKey,
+    type Notification,
+    type NotificationTarget
+} from '../protocol/updates.js'
 import { delay, throwIfAborted } from '../transport/abort.js'
 import type {
-    QzoneComment,
     QzonePost,
     QzoneUpdate,
     UpdateListener,
@@ -96,6 +99,11 @@ export class UpdateOperations {
             if (!(error instanceof QzoneError) || !options.onError) throw error
             await untilStopped(signal, options.onError(error))
         }
+        // 仅重试读取，事件回调失败时结束监听，避免重放写操作。
+        const refresh = async (scan: typeof friends | typeof notifications) => {
+            const events = await scan.refresh(reconcile).catch(report)
+            if (events) await this.#dispatch(events, signal)
+        }
         this.#controller = controller
         try {
             while (!signal.aborted) {
@@ -105,22 +113,13 @@ export class UpdateOperations {
                 const counts = checkCounts
                     ? await this.read.updateCounts(signal).catch(report)
                     : undefined
-                // 只重试读取。回调中的写操作一旦失败，由调用方处理，禁止自动重放。
-                if (this.#friends && (friends.due || counts?.friendPosts)) {
-                    const events = await friends
-                        .refresh(reconcile)
-                        .catch(report)
-                    if (events) await this.#dispatch(events, signal)
-                }
+                if (this.#friends && (friends.due || counts?.friendPosts))
+                    await refresh(friends)
                 if (
                     this.#interactions &&
                     (notifications.due || counts?.interactions)
-                ) {
-                    const events = await notifications
-                        .refresh(reconcile)
-                        .catch(report)
-                    if (events) await this.#dispatch(events, signal)
-                }
+                )
+                    await refresh(notifications)
                 await delay(interval, signal)
             }
         } catch (error) {
@@ -138,7 +137,10 @@ export class UpdateOperations {
     ) {
         const groups = new Map<
             string,
-            { post: NotificationTarget['post']; targets: NotificationTarget[] }
+            {
+                post: NotificationTarget['post']
+                types: Map<string, NotificationTarget['type']>
+            }
         >()
         for (const { target } of items) {
             if (
@@ -148,9 +150,12 @@ export class UpdateOperations {
             )
                 continue
             const key = target.post.key
-            const group = groups.get(key) ?? { post: target.post, targets: [] }
-            group.targets.push(target)
-            groups.set(key, group)
+            let group = groups.get(key)
+            if (!group) {
+                group = { post: target.post, types: new Map() }
+                groups.set(key, group)
+            }
+            group.types.set(target.matchKey, target.type)
         }
         const updates: QzoneUpdate[] = []
         for (const group of groups.values()) {
@@ -167,10 +172,9 @@ export class UpdateOperations {
             }
             // 详情已按评论键去重。多条通知命中同一节点时只分发一次。
             for (const comment of post.comments) {
-                const target = group.targets.find((item) =>
-                    matches(comment, item)
-                )
-                if (target) updates.push({ type: target.type, post, comment })
+                const key = commentNotificationKey(comment)
+                const type = key && group.types.get(key)
+                if (type) updates.push({ type, post, comment })
             }
         }
         return updates
@@ -187,18 +191,6 @@ export class UpdateOperations {
             }
         }
     }
-}
-
-function matches(comment: QzoneComment, target: NotificationTarget): boolean {
-    if (comment.author.id !== target.actorId) return false
-    if (target.type === 'post-comment')
-        return comment.kind === 'comment' && comment.id === target.rootId
-    return (
-        comment.kind === 'reply' &&
-        comment.threadRoot?.id === target.rootId &&
-        comment.threadRoot.authorId === target.rootAuthorId &&
-        comment.createdAt === target.createdAt
-    )
 }
 
 function milliseconds(value: number): number {

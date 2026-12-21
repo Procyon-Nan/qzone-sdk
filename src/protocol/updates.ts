@@ -1,5 +1,5 @@
 import { QzoneParseError } from '../errors.js'
-import type { PostReference, UpdateCounts } from '../types.js'
+import type { PostReference, QzoneComment, UpdateCounts } from '../types.js'
 import { parseQzoneTimestamp } from './time.js'
 import { postIdentity } from './types.js'
 import {
@@ -15,9 +15,7 @@ export interface NotificationTarget {
     readonly post: PostReference & { readonly key: string }
     readonly type: 'post-comment' | 'comment-reply'
     readonly actorId: string
-    readonly rootId: string
-    readonly rootAuthorId: string
-    readonly createdAt: string
+    readonly matchKey: string
 }
 
 export interface Notification {
@@ -69,6 +67,23 @@ export function parseNotifications(data: ProtocolRecord) {
     return { items, nextCursor }
 }
 
+function notificationKey(
+    actorId: string,
+    rootId: string,
+    rootAuthorId?: string,
+    createdAt?: string
+) {
+    return JSON.stringify([actorId, rootId, rootAuthorId, createdAt])
+}
+
+export function commentNotificationKey(comment: QzoneComment) {
+    const actor = comment.author.id
+    if (comment.kind === 'comment') return notificationKey(actor, comment.id)
+    const root = comment.threadRoot
+    if (root && comment.createdAt)
+        return notificationKey(actor, root.id, root.authorId, comment.createdAt)
+}
+
 function userId(value: unknown) {
     return toId(asRecord(asRecord(value)?.user)?.uin)
 }
@@ -86,18 +101,20 @@ function commentTarget(
     const actorId = userId(row.userinfo)
     // 回复通知的 cellid 指向一级评论，实际回复 ID 由详情确认。
     const rootId = toText(asRecord(row.id)?.cellid).trim()
+    if (!id || !authorId || !actorId || !rootId) return
     const rootAuthorId =
-        reply === 5
-            ? actorId
-            : userId(asRecord(original.cell_comment)?.main_comment)
-    if (!id || !authorId || !actorId || !rootId || !rootAuthorId) return
+        reply === 6
+            ? userId(asRecord(original.cell_comment)?.main_comment)
+            : undefined
+    if (reply === 6 && !rootAuthorId) return
     const key = postIdentity({ id, authorId, action: { appId: 311 } })
     return {
         type: reply === 5 ? 'post-comment' : 'comment-reply',
         post: { id, authorId, key },
         actorId,
-        createdAt,
-        rootId,
-        rootAuthorId
+        matchKey:
+            reply === 5
+                ? notificationKey(actorId, rootId)
+                : notificationKey(actorId, rootId, rootAuthorId, createdAt)
     }
 }
