@@ -227,13 +227,7 @@ function nextBackendPosition(
         position.source === 'feed.index' ||
         position.source === 'feed.profile'
     ) {
-        if (
-            !page.hasMore ||
-            !page.cursor ||
-            page.cursor === position.backendCursor
-        ) {
-            return null
-        }
+        if (!page.hasMore || !page.cursor) return null
         return { ...position, backendCursor: page.cursor }
     }
     if (position.source === 'feed.legacy') {

@@ -58,8 +58,9 @@ export class UpdateScan<T extends DatedItem, Cursor> {
             for (const item of items) {
                 if (!item.createdAt) continue
                 const time = Date.parse(item.createdAt)
+                // 建立基线时也读完最新一秒，避免下一轮把相邻页的旧记录当成新事件。
+                reachedOlder = time < (mark?.time ?? scan.next.time)
                 if (mark) {
-                    reachedOlder = time < mark.time
                     if (
                         reachedOlder ||
                         (time === mark.time && mark.keys.has(item.key))
@@ -73,7 +74,7 @@ export class UpdateScan<T extends DatedItem, Cursor> {
                 }
                 if (time === scan.next.time) scan.next.keys.add(item.key)
             }
-            if (!mark || nextCursor === null || reachedOlder) {
+            if (nextCursor === null || reachedOlder) {
                 const fresh = [...scan.items.values()]
                     .sort((a, b) => a.time - b.time)
                     .map(({ item }) => item)

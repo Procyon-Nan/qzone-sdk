@@ -44,10 +44,15 @@ it('reconciles across pages without replaying old, duplicate or own posts', asyn
     vi.useFakeTimers()
     const old = post('old')
     const { client, calls } = setup([
-        indexPage([old], 'unused'),
+        indexPage([old], 'baseline'),
+        jsonResponse({
+            data: feedPage([post('old-2'), post('older', -1)], 'unused')
+        }),
         counts(0, 0),
         indexPage([post('self', 2, '10001'), post('b', 1)], 'more'),
-        jsonResponse({ data: feedPage([post('b', 1), post('a'), old]) }),
+        jsonResponse({
+            data: feedPage([post('b', 1), post('a'), old, post('old-2')])
+        }),
         counts(1, 0),
         indexPage([post('b', 1), old])
     ])
@@ -60,7 +65,7 @@ it('reconciles across pages without replaying old, duplicate or own posts', asyn
         reconcileIntervalMs: 200
     })
     await vi.advanceTimersByTimeAsync(100)
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
     expect(ids).toEqual([])
     await vi.advanceTimersByTimeAsync(200)
     expect(ids).toEqual(['a', 'b'])
