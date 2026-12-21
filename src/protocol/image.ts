@@ -3,28 +3,51 @@ import type { PublishImageInput } from '../types.js'
 
 const MIN_IMAGE_SIDE = 16
 
+export interface MediaSnapshot {
+    readonly name: string
+    readonly data: Buffer<ArrayBuffer> | Blob
+}
+
 export interface PreparedPublishImage {
-    readonly data: Uint8Array
+    readonly data: Buffer
     readonly name: string
     readonly width: number
     readonly height: number
     readonly qqType: number
 }
 
-export async function preparePublishImage(
-    input: PublishImageInput
-): Promise<PreparedPublishImage> {
-    if (!input || typeof input !== 'object') {
-        throw new QzoneValidationError('发布图片必须是对象')
-    }
-    const name = typeof input.name === 'string' ? input.name.trim() : ''
-    if (!name) {
-        throw new QzoneValidationError('发布图片文件名不能为空')
-    }
+export function snapshotMedia(input: PublishImageInput): MediaSnapshot {
+    const name = typeof input?.name === 'string' ? input.name.trim() : ''
+    if (!name) throw new QzoneValidationError('发布媒体文件名不能为空')
     if (input.mimeType !== undefined && typeof input.mimeType !== 'string') {
-        throw new QzoneValidationError('发布图片 MIME 类型必须是字符串')
+        throw new QzoneValidationError('发布媒体 MIME 类型必须是字符串')
     }
+    const { data } = input
+    if (data instanceof Blob) return { name, data }
+    if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
+        const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data
+        return { name, data: Buffer.from(bytes) }
+    }
+    throw new QzoneValidationError(
+        '发布媒体数据必须是 Uint8Array、ArrayBuffer 或 Blob'
+    )
+}
 
+export async function publishBytes(
+    data: MediaSnapshot['data']
+): Promise<Buffer<ArrayBuffer>> {
+    if (!(data instanceof Blob)) return data
+    try {
+        return Buffer.from(await data.arrayBuffer())
+    } catch (cause) {
+        throw new QzoneValidationError('无法读取发布媒体数据', { cause })
+    }
+}
+
+export async function preparePublishImage(
+    input: MediaSnapshot
+): Promise<PreparedPublishImage> {
+    const { name } = input
     const data = await publishBytes(input.data)
     if (data.length === 0) {
         throw new QzoneValidationError(`图片 ${name} 的内容不能为空`)
@@ -47,75 +70,64 @@ export async function preparePublishImage(
         data,
         name,
         ...dimensions,
-        qqType: qqImageType(format)
+        qqType: IMAGE_TYPES[format]
     })
 }
 
-export async function publishBytes(value: unknown): Promise<Uint8Array> {
-    try {
-        if (value instanceof Uint8Array) {
-            return value
-        }
-        if (value instanceof ArrayBuffer) {
-            return new Uint8Array(value)
-        }
-        if (value instanceof Blob) {
-            return new Uint8Array(await value.arrayBuffer())
-        }
-    } catch (cause) {
-        throw new QzoneValidationError('无法读取发布媒体数据', { cause })
-    }
-    throw new QzoneValidationError(
-        '发布媒体数据必须是 Uint8Array、ArrayBuffer 或 Blob'
-    )
-}
+const IMAGE_TYPES = { jpeg: 1, png: 3, gif: 2, bmp: 4, webp: 1 }
+type ImageFormat = keyof typeof IMAGE_TYPES
+const PNG_SIGNATURE = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+])
 
-type ImageFormat = 'jpeg' | 'png' | 'gif' | 'bmp' | 'webp'
-
-function detectImageFormat(data: Uint8Array): ImageFormat | null {
-    if (startsWith(data, [0xff, 0xd8, 0xff])) {
+function detectImageFormat(data: Buffer): ImageFormat | null {
+    if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
         return 'jpeg'
     }
-    if (startsWith(data, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    if (data.subarray(0, 8).equals(PNG_SIGNATURE)) {
         return 'png'
     }
-    const signature = ascii(data, 0, 6)
+    const signature = data.toString('latin1', 0, 6)
     if (signature === 'GIF87a' || signature === 'GIF89a') {
         return 'gif'
     }
-    if (ascii(data, 0, 2) === 'BM') {
+    if (data.toString('latin1', 0, 2) === 'BM') {
         return 'bmp'
     }
-    if (ascii(data, 0, 4) === 'RIFF' && ascii(data, 8, 4) === 'WEBP') {
+    if (
+        data.toString('latin1', 0, 4) === 'RIFF' &&
+        data.toString('latin1', 8, 12) === 'WEBP'
+    ) {
         return 'webp'
     }
     return null
 }
 
 function readImageDimensions(
-    data: Uint8Array,
+    data: Buffer,
     format: ImageFormat
 ): { readonly width: number; readonly height: number } | null {
     switch (format) {
         case 'png':
-            return data.length >= 24 && ascii(data, 12, 4) === 'IHDR'
+            return data.length >= 24 &&
+                data.toString('latin1', 12, 16) === 'IHDR'
                 ? {
-                      width: uint32(data, 16, false),
-                      height: uint32(data, 20, false)
+                      width: data.readUInt32BE(16),
+                      height: data.readUInt32BE(20)
                   }
                 : null
         case 'gif':
             return data.length >= 10
                 ? {
-                      width: uint16(data, 6, true),
-                      height: uint16(data, 8, true)
+                      width: data.readUInt16LE(6),
+                      height: data.readUInt16LE(8)
                   }
                 : null
         case 'bmp':
             return data.length >= 26
                 ? {
-                      width: Math.abs(int32(data, 18, true)),
-                      height: Math.abs(int32(data, 22, true))
+                      width: Math.abs(data.readInt32LE(18)),
+                      height: Math.abs(data.readInt32LE(22))
                   }
                 : null
         case 'jpeg':
@@ -126,7 +138,7 @@ function readImageDimensions(
 }
 
 function readJpegDimensions(
-    data: Uint8Array
+    data: Buffer
 ): { readonly width: number; readonly height: number } | null {
     let index = 2
     while (index + 1 < data.length) {
@@ -148,14 +160,14 @@ function readJpegDimensions(
         if (index + 2 > data.length) {
             return null
         }
-        const length = uint16(data, index, false)
+        const length = data.readUInt16BE(index)
         if (length < 2 || index + length > data.length) {
             return null
         }
         if (isStartOfFrame(marker) && length >= 7) {
             return {
-                width: uint16(data, index + 5, false),
-                height: uint16(data, index + 3, false)
+                width: data.readUInt16BE(index + 5),
+                height: data.readUInt16BE(index + 3)
             }
         }
         index += length
@@ -171,94 +183,27 @@ function isStartOfFrame(marker: number): boolean {
 }
 
 function readWebpDimensions(
-    data: Uint8Array
+    data: Buffer
 ): { readonly width: number; readonly height: number } | null {
-    const chunk = ascii(data, 12, 4)
+    const chunk = data.toString('latin1', 12, 16)
     if (chunk === 'VP8X' && data.length >= 30) {
         return {
-            width: 1 + uint24(data, 24),
-            height: 1 + uint24(data, 27)
+            width: 1 + data.readUIntLE(24, 3),
+            height: 1 + data.readUIntLE(27, 3)
         }
     }
     if (chunk === 'VP8 ' && data.length >= 30) {
         return {
-            width: uint16(data, 26, true) & 0x3fff,
-            height: uint16(data, 28, true) & 0x3fff
+            width: data.readUInt16LE(26) & 0x3fff,
+            height: data.readUInt16LE(28) & 0x3fff
         }
     }
     if (chunk === 'VP8L' && data.length >= 25 && data[20] === 0x2f) {
-        const value = uint32(data, 21, true)
+        const value = data.readUInt32LE(21)
         return {
             width: 1 + (value & 0x3fff),
             height: 1 + ((value >>> 14) & 0x3fff)
         }
     }
     return null
-}
-
-function qqImageType(format: ImageFormat): number {
-    switch (format) {
-        case 'gif':
-            return 2
-        case 'png':
-            return 3
-        case 'bmp':
-            return 4
-        default:
-            return 1
-    }
-}
-
-function startsWith(data: Uint8Array, bytes: readonly number[]): boolean {
-    return bytes.every((value, index) => data[index] === value)
-}
-
-function ascii(data: Uint8Array, offset: number, length: number): string {
-    if (offset < 0 || offset + length > data.length) {
-        return ''
-    }
-    return String.fromCharCode(...data.subarray(offset, offset + length))
-}
-
-function uint16(
-    data: Uint8Array,
-    offset: number,
-    littleEndian: boolean
-): number {
-    return new DataView(
-        data.buffer,
-        data.byteOffset,
-        data.byteLength
-    ).getUint16(offset, littleEndian)
-}
-
-function uint24(data: Uint8Array, offset: number): number {
-    return (
-        (data[offset] ?? 0) |
-        ((data[offset + 1] ?? 0) << 8) |
-        ((data[offset + 2] ?? 0) << 16)
-    )
-}
-
-function uint32(
-    data: Uint8Array,
-    offset: number,
-    littleEndian: boolean
-): number {
-    return new DataView(
-        data.buffer,
-        data.byteOffset,
-        data.byteLength
-    ).getUint32(offset, littleEndian)
-}
-
-function int32(
-    data: Uint8Array,
-    offset: number,
-    littleEndian: boolean
-): number {
-    return new DataView(data.buffer, data.byteOffset, data.byteLength).getInt32(
-        offset,
-        littleEndian
-    )
 }

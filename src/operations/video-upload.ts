@@ -5,26 +5,22 @@ import {
     QzoneValidationError
 } from '../errors.js'
 import { videoUploadEndpoint } from '../protocol/endpoints.js'
-import { publishBytes } from '../protocol/image.js'
+import { publishBytes, type MediaSnapshot } from '../protocol/image.js'
 import { assertPayloadSuccess } from '../protocol/payload.js'
 import { asRecord, toText } from '../protocol/value.js'
 import { hash33 } from '../session/gtk.js'
 import type { SessionState } from '../session/session.js'
 import type { FetchTransport } from '../transport/fetch-transport.js'
-import type { PublishVideoInput } from '../types.js'
 
 export interface PreparedVideo {
-    readonly data: Buffer
+    readonly data: Buffer<ArrayBuffer>
     readonly name: string
 }
 
 export async function prepareVideo(
-    input: PublishVideoInput
+    input: MediaSnapshot
 ): Promise<PreparedVideo> {
-    if (!input || typeof input.name !== 'string' || !input.name.trim())
-        throw new QzoneValidationError('发布视频缺少文件名')
-    const data = await publishBytes(input.data)
-    const box = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+    const box = await publishBytes(input.data)
     if (
         box.length < 16 ||
         box.toString('ascii', 4, 8) !== 'ftyp' ||
@@ -104,11 +100,7 @@ export async function uploadVideo(
         const body = new FormData()
         body.set('uin', uin)
         body.set('appid', appid)
-        body.set(
-            'data',
-            new Blob([new Uint8Array(video.data.subarray(offset, end))]),
-            'blob'
-        )
+        body.set('data', new Blob([video.data.subarray(offset, end)]), 'blob')
         for (const [key, value] of Object.entries({
             session: handle,
             offset,

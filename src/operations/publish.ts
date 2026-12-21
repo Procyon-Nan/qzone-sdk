@@ -1,12 +1,15 @@
 import { QzoneValidationError } from '../errors.js'
 import { normalizeTextWhitespace } from '../protocol/html.js'
-import { preparePublishImage } from '../protocol/image.js'
+import {
+    preparePublishImage,
+    snapshotMedia,
+    type MediaSnapshot
+} from '../protocol/image.js'
 import { toPublicPost } from '../protocol/types.js'
 import type { SessionState } from '../session/session.js'
 import type {
     PostMutationResult,
     PostReference,
-    PublishImageInput,
     PublishPostOptions,
     QzonePost
 } from '../types.js'
@@ -49,10 +52,8 @@ export class PublishOperations {
         for (const video of videos) {
             videoIds.push(await this.#write.uploadVideo(video, options.signal))
         }
-        const photos = await uploadAll(
-            images,
-            (image) => this.#write.uploadImage(image, options.signal),
-            MAX_UPLOAD_CONCURRENCY
+        const photos = await uploadAll(images, (image) =>
+            this.#write.uploadImage(image, options.signal)
         )
         const sentAt = Date.now()
 
@@ -170,8 +171,8 @@ export class PublishOperations {
 
 interface NormalizedPublishOptions {
     readonly content: string
-    readonly images: NonNullable<PublishPostOptions['images']>
-    readonly videos: NonNullable<PublishPostOptions['videos']>
+    readonly images: readonly MediaSnapshot[]
+    readonly videos: readonly MediaSnapshot[]
     readonly signal?: AbortSignal
 }
 
@@ -181,17 +182,11 @@ export function snapshotPublishOptions(
     if (!options || typeof options !== 'object') {
         throw new QzoneValidationError('发布参数必须是对象')
     }
-    if (options.content !== undefined && typeof options.content !== 'string') {
+    const { content = '', images = [], videos = [], signal } = options
+    if (typeof content !== 'string')
         throw new QzoneValidationError('动态正文必须是字符串')
-    }
-    if (options.images !== undefined && !Array.isArray(options.images)) {
-        throw new QzoneValidationError('发布图片必须是数组')
-    }
-    const content = options.content ?? ''
-    if (options.videos !== undefined && !Array.isArray(options.videos))
-        throw new QzoneValidationError('发布视频必须是数组')
-    const videos = options.videos ?? []
-    const images = options.images ?? []
+    if (!Array.isArray(images) || !Array.isArray(videos))
+        throw new QzoneValidationError('发布图片和视频必须使用数组')
     if (images.length > MAX_PUBLISH_IMAGES) {
         throw new QzoneValidationError(
             `QQ 空间一次最多只能发布 ${MAX_PUBLISH_IMAGES} 张图片`
@@ -204,68 +199,31 @@ export function snapshotPublishOptions(
         content,
         images: Array.from(images, snapshotMedia),
         videos: Array.from(videos, snapshotMedia),
-        ...(options.signal ? { signal: options.signal } : {})
+        signal
     }
-}
-
-function snapshotMedia(input: PublishImageInput): PublishImageInput {
-    if (!input || typeof input !== 'object') {
-        return input
-    }
-    return Object.freeze({
-        ...input,
-        data: snapshotMediaData(input.data)
-    })
-}
-
-function snapshotMediaData(
-    data: PublishImageInput['data']
-): PublishImageInput['data'] {
-    if (data instanceof Uint8Array) {
-        return new Uint8Array(data)
-    }
-    if (data instanceof ArrayBuffer) {
-        return data.slice(0)
-    }
-    return data
 }
 
 async function uploadAll<T, R>(
     values: readonly T[],
-    upload: (value: T) => Promise<R>,
-    concurrency: number
+    upload: (value: T) => Promise<R>
 ): Promise<readonly R[]> {
-    const results: R[] = new Array<R>(values.length)
-    let nextIndex = 0
-    let failed = false
-    let firstError: unknown
-
-    const worker = async (): Promise<void> => {
-        while (!failed) {
-            const index = nextIndex
-            nextIndex += 1
-            if (index >= values.length) {
-                return
-            }
+    const results: R[] = []
+    let next = 0
+    let failure: { cause: unknown } | undefined
+    async function worker() {
+        while (next < values.length && !failure) {
+            const index = next++
             try {
                 results[index] = await upload(values[index]!)
-            } catch (error) {
-                if (!failed) {
-                    failed = true
-                    firstError = error
-                }
+            } catch (cause) {
+                failure ??= { cause }
             }
         }
     }
-
-    await Promise.all(
-        Array.from({ length: Math.min(concurrency, values.length) }, async () =>
-            worker()
-        )
-    )
-    if (failed) {
-        throw firstError
-    }
+    // 等待已开始的并发上传结束后才能释放写队列。
+    const length = Math.min(MAX_UPLOAD_CONCURRENCY, values.length)
+    await Promise.all(Array.from({ length }, worker))
+    if (failure) throw failure.cause
     return results
 }
 

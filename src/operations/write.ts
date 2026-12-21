@@ -54,24 +54,18 @@ export class QzoneWriteApi {
         signal?: AbortSignal
     ): Promise<UploadedPhoto> {
         const accountId = this.#session.accountId
-        const skey =
-            this.#session.getCookie('skey') ??
-            this.#session.getCookie('p_skey') ??
-            ''
-        const privateSkey =
-            this.#session.getCookie('p_skey') ??
-            this.#session.getCookie('skey') ??
-            ''
+        const skey = this.#session.getCookie('skey')
+        const privateSkey = this.#session.getCookie('p_skey')
         const payload = await this.#transport.requestData(
             imageUploadEndpoint(accountId),
             {
                 form: {
                     filename: image.name,
                     uin: accountId,
-                    skey,
+                    skey: skey ?? privateSkey ?? '',
                     zzpaneluin: accountId,
                     p_uin: accountId,
-                    p_skey: privateSkey,
+                    p_skey: privateSkey ?? skey ?? '',
                     qzonetoken: this.#session.getToken(accountId) ?? '',
                     uploadtype: 1,
                     albumtype: 7,
@@ -89,7 +83,7 @@ export class QzoneWriteApi {
                         'http://119.147.64.75/cgi-bin/upload/cgi_upload_image',
                     url: `https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image?g_tk=${this.#session.gtk}`,
                     base64: 1,
-                    picfile: bytesToBase64(image.data),
+                    picfile: image.data.toString('base64'),
                     qzreferrer: `https://user.qzone.qq.com/${accountId}`
                 },
                 signal
@@ -309,14 +303,4 @@ function isDefinitelyUnavailable(error: unknown): boolean {
 
 function isUncertainStatus(status: number): boolean {
     return (status >= 300 && status < 400) || status >= 500
-}
-
-function bytesToBase64(data: Uint8Array): string {
-    const chunks: string[] = []
-    for (let offset = 0; offset < data.length; offset += 0x8000) {
-        chunks.push(
-            String.fromCharCode(...data.subarray(offset, offset + 0x8000))
-        )
-    }
-    return btoa(chunks.join(''))
 }

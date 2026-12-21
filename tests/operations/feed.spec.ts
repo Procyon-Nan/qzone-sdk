@@ -332,3 +332,40 @@ it('waits for an issued read before clearing instance state on close', async () 
     await closing
     expect(client.getSessionInfo().accountId).toBeNull()
 })
+
+it('resolves a player through the video index only when reading detail', async () => {
+    const clip = {
+        ...row,
+        pic: [
+            { url3: 'https://m.qpic.cn/photo.png' },
+            {
+                video_info: {
+                    vid: 'wanted',
+                    url3: 'https://cache.tv.qq.com/player.swf?v=wanted'
+                }
+            }
+        ]
+    }
+    const link = 'https://example.test/found.mp4'
+    const { client, calls } = setup([
+        index([clip]),
+        jsonResponse(clip),
+        jsonResponse({
+            data: {
+                Videos: Array.from({ length: 50 }, (_, i) => ({
+                    vid: String(i)
+                }))
+            }
+        }),
+        jsonResponse({ data: { Videos: [{ vid: 'wanted', url: link }] } })
+    ])
+    const page = await client.listFeeds({ scope: 'friends', limit: 1 })
+    expect(page.items[0]!.media.map((m) => m.kind)).toEqual(['image'])
+    expect(calls).toHaveLength(1)
+    const detail = await client.getPost({ post: target })
+    expect(detail.media.map((m) => m.url)).toEqual([
+        'https://m.qpic.cn/photo.png',
+        link
+    ])
+    expect(new URL(calls[3]!.url).searchParams.get('start')).toBe('50')
+})

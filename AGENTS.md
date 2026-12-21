@@ -54,7 +54,7 @@ qzone-sdk/
 │   │   ├── endpoints.ts    # Feed、详情与读写端点描述
 │   │   ├── feed.ts         # Feed 容器、列表和分页元数据解析
 │   │   ├── html.ts         # HTML 文本与属性提取
-│   │   ├── image.ts        # 发布图片复制、签名与尺寸校验
+│   │   ├── image.ts        # 发布媒体快照、图片签名与尺寸校验
 │   │   ├── media-url.ts    # 媒体 URL、类型和图片身份辅助
 │   │   ├── media.ts        # 图片、视频、音频和文件归一化
 │   │   ├── mutation.ts     # 社交写操作响应归一化
