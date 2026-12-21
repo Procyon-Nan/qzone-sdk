@@ -185,7 +185,10 @@ export class MutationOperations {
         const createdAt = Math.floor(Date.parse(target.createdAt) / 1_000)
         const receipt = await this.write.deletePost(target, createdAt, signal)
         const reference = toPostReference(target)
-        const deleted = await verifyDeleted(this.posts, reference)
+        const deleted = await verifyDeleted(this.posts, {
+            base: target,
+            key: reference.key
+        })
         return Object.freeze({
             ...mutationStatus(receipt, Boolean(deleted)),
             reference
@@ -199,14 +202,10 @@ export class MutationOperations {
         try {
             return await this.posts.resolvePost(lookup, signal)
         } catch (error) {
-            if (
-                !shouldFallbackRead(error) &&
-                !(
-                    error instanceof QzoneRequestError &&
-                    error.context?.statusCode === 404
-                )
-            )
-                throw error
+            const missing =
+                error instanceof QzoneRequestError &&
+                error.context?.statusCode === 404
+            if (!missing && !shouldFallbackRead(error)) throw error
             const userId = lookup.base.authorId
             const page = await this.feeds.listFeeds(
                 userId === this.session.accountId

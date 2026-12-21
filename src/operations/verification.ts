@@ -1,16 +1,15 @@
 import { QzoneNotFoundError } from '../errors.js'
 import { commentKey } from '../protocol/comment.js'
-import { toPostReference, type ProtocolPost } from '../protocol/types.js'
+import { postIdentity, type ProtocolPost } from '../protocol/types.js'
 import type { MutationReceipt } from '../protocol/payload.js'
 import { delay } from '../transport/abort.js'
 import type {
     CommentReference,
     PostReference,
-    PostTarget,
     QzoneComment,
     QzonePost
 } from '../types.js'
-import type { PostOperations } from './post.js'
+import type { PostLookup, PostOperations } from './post.js'
 import type { FeedOperations } from './feed.js'
 
 const MATCH_WINDOW_MS = 5 * 60 * 1_000
@@ -19,8 +18,9 @@ export function mutationStatus(
     receipt: MutationReceipt | undefined,
     verified: boolean
 ) {
+    if (!verified && !receipt) return { outcome: 'unknown' } as const
     return {
-        outcome: verified ? 'verified' : receipt ? 'accepted' : 'unknown',
+        outcome: verified ? 'verified' : 'accepted',
         ...(receipt?.message ? { message: receipt.message } : {})
     } as const
 }
@@ -49,7 +49,7 @@ export function verifyComment(
 ) {
     const recent = recentWrite(expected.sentAt)
     const { authorId, content, threadRoot, replyToUserId, id } = expected
-    const post = toPostReference(target)
+    const lookup = { base: target, key: postIdentity(target) }
     const existing = id ? undefined : new Set(target.comments.map(commentKey))
     function matches(comment: QzoneComment) {
         if (
@@ -69,8 +69,9 @@ export function verifyComment(
         )
     }
     return verify(async () => {
-        const detail = await posts.getPost({ post, comments: 'all' })
-        const found = detail.comments.filter(matches)
+        const detail = await posts.resolvePost(lookup)
+        const snapshot = await posts.withComments(detail)
+        const found = snapshot.comments.filter(matches)
         if (found.length === 1) return found[0]
     })
 }
@@ -96,10 +97,10 @@ export async function verifyLike(
     }
 }
 
-export function verifyDeleted(posts: PostOperations, post: PostTarget) {
+export function verifyDeleted(posts: PostOperations, lookup: PostLookup) {
     return verify(async () => {
         try {
-            await posts.getPost({ post })
+            await posts.resolvePost(lookup)
         } catch (error) {
             return error instanceof QzoneNotFoundError
         }

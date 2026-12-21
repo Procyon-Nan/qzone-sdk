@@ -65,12 +65,12 @@ export function parseProtocolPost(
     const previous = list?.action.appId === appId ? list.action : undefined
     const operation = firstRecord(raw, ['operation', 'cell_operation']) ?? {}
     const parameters = asRecord(operation.busi_param) ?? {}
-    const businessParameters =
-        previous?.appId === 4
-            ? { ...previous.businessParameters, ...parameters }
-            : previous && !Object.hasOwn(operation, 'busi_param')
-              ? previous.businessParameters
-              : { ...parameters }
+    let businessParameters = previous?.businessParameters ?? {}
+    if (previous?.appId === 4) {
+        businessParameters = { ...businessParameters, ...parameters }
+    } else if (Object.hasOwn(operation, 'busi_param')) {
+        businessParameters = { ...parameters }
+    }
     const album = resolveAlbum(raw, source, appId, parameters, previous)
     const like = asRecord(raw.like) ?? {}
     const likeValue = (

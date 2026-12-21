@@ -25,7 +25,7 @@ import { QzoneReadApi, shouldFallbackRead } from './read.js'
 
 export interface PostLookup {
     readonly base: ProtocolPost
-    readonly cached: ProtocolPost | undefined
+    readonly cached?: ProtocolPost
     readonly key: string | undefined
 }
 
@@ -88,12 +88,11 @@ export class PostOperations {
 
     locate(post: PostTarget): PostLookup {
         const target = normalizePostTarget(post)
-        const cached = this.cache.get(target.authorId, target.id, post.key)
-        return {
-            base: cached ?? protocolPostFromTarget(post, target),
-            cached,
-            key: cached ? postIdentity(cached) : post.key
-        }
+        const { authorId, id, key } = target
+        const cached = this.cache.get(authorId, id, key)
+        if (cached)
+            return { base: cached, cached, key: key ?? postIdentity(cached) }
+        return { base: protocolPostFromTarget(target), key }
     }
 
     fromPage({ base, key }: PostLookup, page: FeedPage) {
@@ -187,9 +186,10 @@ function normalizePostTarget(post: PostTarget) {
         postIdentity({ id, authorId, action: location }) !== post.key
     )
         throw new QzoneValidationError('动态标识与定位引用不一致')
-    if (isPublicPost(post) && post.author.id !== authorId)
+    const display = 'author' in post ? post : undefined
+    if (display && display.author?.id !== authorId)
         throw new QzoneValidationError('动态作者信息与 authorId 不一致')
-    return { id, authorId, location }
+    return { id, authorId, location, key: post.key, display }
 }
 
 export function normalizeAccountId(value: unknown, label: string): QzoneId {
@@ -200,41 +200,35 @@ export function normalizeAccountId(value: unknown, label: string): QzoneId {
     return normalized
 }
 
-function protocolPostFromTarget(
-    post: PostTarget,
-    target: ReturnType<typeof normalizePostTarget>
-): ProtocolPost {
-    const { location } = target
+function protocolPostFromTarget({
+    id,
+    authorId,
+    location,
+    key,
+    display
+}: ReturnType<typeof normalizePostTarget>): ProtocolPost {
     const parsed = parseProtocolPost({
-        fid: target.id,
-        hostuin: target.authorId,
-        appid: location?.appId ?? (isPublicPost(post) && post.share ? 202 : 311)
+        fid: id,
+        hostuin: authorId,
+        appid: location?.appId ?? (display?.share ? 202 : 311)
     })
     const base = location
         ? { ...parsed, action: { ...parsed.action, ...location } }
         : parsed
-    if (!location && post.key !== undefined && postIdentity(base) !== post.key)
+    if (!location && key !== undefined && postIdentity(base) !== key)
         throw new QzoneValidationError('动态标识与定位引用不一致')
-    if (!isPublicPost(post)) return base
+    if (!display) return base
     // 跨实例只补展示字段，写入所需的时间、点赞状态和评论必须来自当前实例的读取。
     return Object.freeze({
         ...base,
-        authorNickname: post.author.nickname,
-        ...(post.author.avatarUrl
-            ? { authorAvatarUrl: post.author.avatarUrl }
+        authorNickname: display.author.nickname,
+        ...(display.author.avatarUrl
+            ? { authorAvatarUrl: display.author.avatarUrl }
             : {}),
-        content: post.content,
-        likeCount: post.likeCount,
-        commentCount: post.commentCount,
-        media: Object.freeze([...post.media]),
-        ...(post.share ? { share: Object.freeze({ ...post.share }) } : {})
+        content: display.content,
+        likeCount: display.likeCount,
+        commentCount: display.commentCount,
+        media: Object.freeze([...display.media]),
+        ...(display.share ? { share: Object.freeze({ ...display.share }) } : {})
     })
-}
-
-function isPublicPost(post: PostTarget): post is QzonePost {
-    return (
-        'author' in post &&
-        typeof post.author === 'object' &&
-        post.author !== null
-    )
 }

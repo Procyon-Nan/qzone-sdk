@@ -29,8 +29,21 @@ export class PostCache {
         return post
     }
 
-    set(post: ProtocolPost): void {
+    set(post: ProtocolPost, fromPage = false): void {
         const identity = postIdentity(post)
+        const current = fromPage ? this.#posts.get(identity) : undefined
+        if (
+            current?.commentsComplete &&
+            !post.commentsComplete &&
+            post.commentCount <= current.commentCount
+        ) {
+            post = Object.freeze({
+                ...post,
+                commentCount: current.commentCount,
+                comments: current.comments,
+                commentsComplete: true
+            })
+        }
         const reference = referenceKey(post.authorId, post.id)
         const identities = this.#references.get(reference) ?? new Set<string>()
         // 同一引用只保存一种动态类型，属于同一相册的多个上传批次可以共存。
@@ -52,21 +65,7 @@ export class PostCache {
     }
 
     setPage(page: ProtocolFeedPage): void {
-        for (const post of page.items) {
-            const current = this.#posts.get(postIdentity(post))
-            this.set(
-                current?.commentsComplete &&
-                    !post.commentsComplete &&
-                    post.commentCount <= current.commentCount
-                    ? Object.freeze({
-                          ...post,
-                          commentCount: current.commentCount,
-                          comments: current.comments,
-                          commentsComplete: true
-                      })
-                    : post
-            )
-        }
+        for (const post of page.items) this.set(post, true)
     }
 
     delete(post: ProtocolPost): void {

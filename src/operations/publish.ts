@@ -60,10 +60,9 @@ export class PublishOperations {
               })
             : undefined
         const post = await this.#verify(reference, options, videoIds, sentAt)
-        return Object.freeze({
-            ...mutationStatus(receipt, Boolean(post)),
-            ...(post ? { post } : reference ? { reference } : {})
-        })
+        const status = mutationStatus(receipt, Boolean(post))
+        if (post) return Object.freeze({ ...status, post })
+        return Object.freeze(reference ? { ...status, reference } : status)
     }
 
     async #verify(
