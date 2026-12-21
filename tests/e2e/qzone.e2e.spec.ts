@@ -307,8 +307,13 @@ async function locatePost(
             throw new QzoneValidationError('无法唯一定位本次运行的动态')
         target = matches[0]!
     }
+    // 删除前只认本次详情的运行标记，避免列表缓存或传入的展示正文补全空值。
+    const { id, authorId, key, locator } = target
+    const session = client.exportSession()
+    client.clearSession()
+    await client.updateSession(session)
     return confirmPost(
-        await client.getPost({ post: target }),
+        await client.getPost({ post: { id, authorId, key, locator } }),
         item.marker,
         accountId
     )
