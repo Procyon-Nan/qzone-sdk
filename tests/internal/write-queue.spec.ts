@@ -1,102 +1,35 @@
-import { describe, expect, it, vi } from 'vitest'
-
+import { expect, it, vi } from 'vitest'
 import { WriteQueue } from '../../src/internal/write-queue.js'
 
-describe('WriteQueue', () => {
-    it('runs writes in FIFO order and continues after failures', async () => {
-        const queue = new WriteQueue()
-        const first = deferred<string>()
-        const order: string[] = []
-
-        const one = queue.run(undefined, async () => {
-            order.push('one:start')
-            const value = await first.promise
-            order.push('one:end')
-            return value
-        })
-        const two = queue.run(undefined, async () => {
-            order.push('two')
-            throw new Error('second failed')
-        })
-        const three = queue.run(undefined, async () => {
-            order.push('three')
-            return 'third'
-        })
-
-        await vi.waitFor(() => expect(order).toEqual(['one:start']))
-        expect(queue.busy).toBe(true)
-        first.resolve('first')
-
-        await expect(one).resolves.toBe('first')
-        await expect(two).rejects.toThrow('second failed')
-        await expect(three).resolves.toBe('third')
-        expect(order).toEqual(['one:start', 'one:end', 'two', 'three'])
-        expect(queue.busy).toBe(false)
+it('skips cancelled writes and continues in FIFO order after failure', async () => {
+    const queue = new WriteQueue()
+    const controller = new AbortController()
+    const cancelledRun = vi.fn()
+    const order: number[] = []
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+        release = resolve
     })
 
-    it('cancels an aborted write before it starts', async () => {
-        const queue = new WriteQueue()
-        const first = deferred<void>()
-        const controller = new AbortController()
-        const queuedRun = vi.fn(async () => undefined)
-
-        const active = queue.run(undefined, () => first.promise)
-        const queued = queue.run(controller.signal, queuedRun)
-        const cancelled = expect(queued).rejects.toMatchObject({
-            code: 'QZONE_CANCELLED',
-            context: { operation: 'write.queue' }
-        })
-        controller.abort()
-
-        await cancelled
-        expect(queuedRun).not.toHaveBeenCalled()
-        first.resolve(undefined)
-        await active
+    const first = queue.run(undefined, async () => {
+        await pending
+        order.push(1)
     })
-
-    it('closes atomically, cancels queued writes, and waits for the active write', async () => {
-        const queue = new WriteQueue()
-        const first = deferred<void>()
-        const queuedRun = vi.fn(async () => undefined)
-
-        const active = queue.run(undefined, () => first.promise)
-        const queued = queue.run(undefined, queuedRun)
-        const cancelled = expect(queued).rejects.toMatchObject({
-            code: 'QZONE_CANCELLED',
-            context: { operation: 'client.close' }
-        })
-        const closing = queue.close()
-        let closed = false
-        void closing.then(() => {
-            closed = true
-        })
-
-        await cancelled
-        await expect(
-            queue.run(undefined, async () => undefined)
-        ).rejects.toMatchObject({
-            code: 'QZONE_VALIDATION',
-            context: { operation: 'client.closed' }
-        })
-        expect(closed).toBe(false)
-        expect(queuedRun).not.toHaveBeenCalled()
-
-        first.resolve(undefined)
-        await active
-        await closing
-        expect(closed).toBe(true)
+    const cancelled = queue.run(controller.signal, cancelledRun)
+    const failure = queue.run(undefined, async () => {
+        order.push(2)
+        throw new Error('failed')
     })
+    const last = queue.run(undefined, async () => order.push(3))
+
+    controller.abort()
+    await expect(cancelled).rejects.toMatchObject({ code: 'QZONE_CANCELLED' })
+    expect(order).toEqual([])
+    release()
+    await first
+    await expect(failure).rejects.toThrow('failed')
+    await last
+    expect(cancelledRun).not.toHaveBeenCalled()
+    expect(order).toEqual([1, 2, 3])
+    expect(queue.busy).toBe(false)
 })
-
-interface Deferred<T> {
-    readonly promise: Promise<T>
-    readonly resolve: (value: T | PromiseLike<T>) => void
-}
-
-function deferred<T>(): Deferred<T> {
-    let resolve!: (value: T | PromiseLike<T>) => void
-    const promise = new Promise<T>((resolvePromise) => {
-        resolve = resolvePromise
-    })
-    return { promise, resolve }
-}

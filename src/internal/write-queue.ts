@@ -1,15 +1,12 @@
 import { QzoneCancelledError, QzoneValidationError } from '../errors.js'
 
 interface QueuedWrite {
-    readonly run: () => Promise<unknown>
-    readonly resolve: (value: unknown) => void
-    readonly reject: (reason: unknown) => void
-    readonly signal?: AbortSignal
-    readonly onAbort?: () => void
+    run(): Promise<void>
+    cancel(): void
 }
 
 export class WriteQueue {
-    readonly #pending: QueuedWrite[] = []
+    readonly #pending = new Set<QueuedWrite>()
     #active: Promise<void> | null = null
     #closed = false
 
@@ -18,99 +15,58 @@ export class WriteQueue {
     }
 
     get busy(): boolean {
-        return this.#active !== null || this.#pending.length > 0
+        return this.#active !== null
     }
 
     run<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
-        if (this.#closed) {
-            return Promise.reject(clientClosedError())
-        }
-        if (signal?.aborted) {
-            return Promise.reject(writeCancelled())
-        }
+        if (this.#closed) return Promise.reject(clientClosedError())
+        if (signal?.aborted) return Promise.reject(writeCancelled())
 
         return new Promise<T>((resolve, reject) => {
-            const queued: QueuedWrite = {
-                run,
-                resolve: (value) => resolve(value as T),
-                reject,
-                ...(signal ? { signal } : {}),
-                ...(signal
-                    ? {
-                          onAbort: () => {
-                              const index = this.#pending.indexOf(queued)
-                              if (index < 0) {
-                                  return
-                              }
-                              this.#pending.splice(index, 1)
-                              this.#removeAbortListener(queued)
-                              reject(writeCancelled())
-                          }
-                      }
-                    : {})
+            const onAbort = () => {
+                if (this.#pending.delete(queued)) reject(writeCancelled())
             }
-            signal?.addEventListener('abort', queued.onAbort!, { once: true })
-            this.#pending.push(queued)
-            this.#startNext()
+            const queued: QueuedWrite = {
+                run: async () => {
+                    signal?.removeEventListener('abort', onAbort)
+                    try {
+                        if (signal?.aborted) throw writeCancelled()
+                        resolve(await run())
+                    } catch (error) {
+                        reject(error)
+                    } finally {
+                        this.#startNext()
+                    }
+                },
+                cancel: () => {
+                    signal?.removeEventListener('abort', onAbort)
+                    reject(
+                        new QzoneCancelledError(
+                            '客户端关闭，排队中的写操作已取消',
+                            {
+                                context: { operation: 'client.close' }
+                            }
+                        )
+                    )
+                }
+            }
+            this.#pending.add(queued)
+            signal?.addEventListener('abort', onAbort, { once: true })
+            if (!this.#active) this.#startNext()
         })
     }
 
     close(): Promise<void> {
-        if (!this.#closed) {
-            this.#closed = true
-            for (const queued of this.#pending.splice(0)) {
-                this.#removeAbortListener(queued)
-                queued.reject(
-                    new QzoneCancelledError(
-                        '客户端关闭，排队中的写操作已取消',
-                        {
-                            context: { operation: 'client.close' }
-                        }
-                    )
-                )
-            }
-        }
+        this.#closed = true
+        for (const queued of this.#pending) queued.cancel()
+        this.#pending.clear()
         return this.#active ?? Promise.resolve()
     }
 
     #startNext(): void {
-        if (this.#active) {
-            return
-        }
-
-        const queued = this.#pending.shift()
-        if (!queued) {
-            return
-        }
-        this.#removeAbortListener(queued)
-        if (queued.signal?.aborted) {
-            queued.reject(writeCancelled())
-            this.#startNext()
-            return
-        }
-
-        const execution = Promise.resolve().then(queued.run)
-        this.#active = execution.then(
-            (value) => {
-                this.#finishActive()
-                queued.resolve(value)
-            },
-            (error) => {
-                this.#finishActive()
-                queued.reject(error)
-            }
-        )
-    }
-
-    #removeAbortListener(queued: QueuedWrite): void {
-        if (queued.signal && queued.onAbort) {
-            queued.signal.removeEventListener('abort', queued.onAbort)
-        }
-    }
-
-    #finishActive(): void {
-        this.#active = null
-        this.#startNext()
+        const next = this.#pending.values().next().value
+        if (next) this.#pending.delete(next)
+        this.#active = next ? Promise.resolve().then(next.run) : null
     }
 }
 

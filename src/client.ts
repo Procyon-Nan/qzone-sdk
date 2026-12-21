@@ -61,14 +61,16 @@ export class QzoneClient {
     readonly #publish: PublishOperations
     readonly #mutations: MutationOperations
     readonly #writes = new WriteQueue()
-    readonly #activeOperations = new Set<Promise<unknown>>()
+    #activeOperations = 0
+    #resolveIdle?: () => void
     #closePromise: Promise<void> | null = null
 
     /** 使用已有 QQ 登录态创建客户端。SDK 不负责登录或刷新凭据。 */
     constructor(options: QzoneClientOptions) {
-        this.#session = new SessionState(options.session, {
-            onSessionChange: options.onSessionChange
-        })
+        this.#session = new SessionState(
+            options.session,
+            options.onSessionChange
+        )
         const transport = new FetchTransport({
             session: this.#session,
             fetch: options.fetch,
@@ -144,7 +146,7 @@ export class QzoneClient {
         options: PublishPostOptions
     ): Promise<PostMutationResult> {
         this.#assertOpen()
-        const signal = operationSignal(options)
+        const signal = options?.signal
         if (signal?.aborted) throw writeCancelled()
         const snapshot = snapshotPublishOptions(options)
         return this.#writes.run(signal, () =>
@@ -154,28 +156,28 @@ export class QzoneClient {
 
     /** 发表评论；返回 `unknown` 时不得直接重复提交。 */
     comment(options: CommentOptions): Promise<CommentMutationResult> {
-        return this.#writes.run(operationSignal(options), () =>
+        return this.#writes.run(options?.signal, () =>
             this.#mutations.comment(options)
         )
     }
 
     /** 回复评论；返回 `unknown` 时不得直接重复提交。 */
     reply(options: ReplyOptions): Promise<CommentMutationResult> {
-        return this.#writes.run(operationSignal(options), () =>
+        return this.#writes.run(options?.signal, () =>
             this.#mutations.reply(options)
         )
     }
 
     /** 点赞动态；目标已经处于点赞状态时返回 `already-applied`。 */
     like(options: LikeOptions): Promise<LikeMutationResult> {
-        return this.#writes.run(operationSignal(options), () =>
+        return this.#writes.run(options?.signal, () =>
             this.#mutations.like(options)
         )
     }
 
     /** 取消点赞；目标已经处于未点赞状态时返回 `already-applied`。 */
     unlike(options: UnlikeOptions): Promise<LikeMutationResult> {
-        return this.#writes.run(operationSignal(options), () =>
+        return this.#writes.run(options?.signal, () =>
             this.#mutations.unlike(options)
         )
     }
@@ -187,7 +189,7 @@ export class QzoneClient {
      * 操作。返回 `unknown` 时应先重新读取动态状态，不得直接再次删除。
      */
     deleteOwnPost(options: DeleteOwnPostOptions): Promise<PostMutationResult> {
-        return this.#writes.run(operationSignal(options), () =>
+        return this.#writes.run(options?.signal, () =>
             this.#mutations.deleteOwnPost(options)
         )
     }
@@ -222,16 +224,13 @@ export class QzoneClient {
      */
     clearSession(): void {
         this.#assertOpen()
-        if (this.#writes.busy || this.#activeOperations.size > 0) {
+        if (this.#writes.busy || this.#activeOperations > 0) {
             throw new QzoneValidationError(
                 '存在正在执行的操作，无法清除 Session',
                 { context: { operation: 'session.clear' } }
             )
         }
-        this.#session.clear()
-        this.#feeds.clear()
-        this.#comments.clear()
-        this.#postCache.clear()
+        this.#clear()
     }
 
     /**
@@ -241,38 +240,35 @@ export class QzoneClient {
      */
     close(): Promise<void> {
         if (!this.#closePromise) {
-            const activeWrites = this.#writes.close()
-            this.#updates.close()
-            const activeOperations = Array.from(this.#activeOperations, settle)
+            const reads = this.#activeOperations
+                ? new Promise<void>((resolve) => {
+                      this.#resolveIdle = resolve
+                  })
+                : Promise.resolve()
             this.#closePromise = Promise.all([
-                activeWrites,
-                ...activeOperations
-            ]).then(() => {
-                this.#session.close()
-                this.#feeds.clear()
-                this.#comments.clear()
-                this.#postCache.clear()
-            })
+                this.#writes.close(),
+                reads
+            ]).then(() => this.#clear())
+            this.#updates.close()
         }
         return this.#closePromise
     }
 
-    #runOpen<T>(run: () => Promise<T>): Promise<T> {
-        if (this.#writes.closed) {
-            return Promise.reject(clientClosedError())
-        }
-        let operation: Promise<T>
+    #clear(): void {
+        this.#session.clear()
+        this.#feeds.clear()
+        this.#comments.clear()
+        this.#postCache.clear()
+    }
+
+    async #runOpen<T>(run: () => Promise<T>): Promise<T> {
+        this.#assertOpen()
+        this.#activeOperations++
         try {
-            operation = run()
-        } catch (error) {
-            return Promise.reject(error)
+            return await run()
+        } finally {
+            if (--this.#activeOperations === 0) this.#resolveIdle?.()
         }
-        this.#activeOperations.add(operation)
-        void operation.then(
-            () => this.#activeOperations.delete(operation),
-            () => this.#activeOperations.delete(operation)
-        )
-        return operation
     }
 
     #assertOpen(): void {
@@ -280,18 +276,4 @@ export class QzoneClient {
             throw clientClosedError()
         }
     }
-}
-
-function operationSignal(options: unknown): AbortSignal | undefined {
-    if (!options || typeof options !== 'object' || !('signal' in options)) {
-        return undefined
-    }
-    return (options as { readonly signal?: AbortSignal }).signal
-}
-
-function settle(operation: Promise<unknown>): Promise<void> {
-    return operation.then(
-        () => undefined,
-        () => undefined
-    )
 }

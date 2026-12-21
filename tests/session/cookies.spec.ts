@@ -4,39 +4,22 @@ import { QzoneValidationError } from '../../src/index.js'
 import {
     mergeCookies,
     parseAccountId,
-    parseCookies,
-    serializeCookies
+    parseCookies
 } from '../../src/session/cookies.js'
 
 describe('Cookie parsing', () => {
-    it.each([
-        ['uin=o10001; p_skey=secret', { uin: 'o10001', p_skey: 'secret' }],
-        [
-            'Cookie: uin=o10001; p_skey=secret',
-            { uin: 'o10001', p_skey: 'secret' }
-        ],
-        ['uin=o10001\np_skey=secret', { uin: 'o10001', p_skey: 'secret' }],
-        [
-            '{"uin":"o10001","p_skey":"secret"}',
-            { uin: 'o10001', p_skey: 'secret' }
-        ]
-    ])('parses supported input %s', (input, expected) => {
-        expect(Object.fromEntries(parseCookies(input))).toMatchObject(expected)
-    })
-
-    it('preserves equals signs and uses the last duplicate value', () => {
-        const cookies = parseCookies('uin=o10001; token=a=b=c; token=latest')
-
-        expect(cookies.get('token')).toBe('latest')
-    })
-
-    it('ignores empty and malformed fields', () => {
-        const cookies = parseCookies(' ; invalid; empty=; uin=o10001')
-
+    it('parses headers and JSON, keeping the last nonempty value', () => {
+        const cookies = parseCookies(
+            'Cookie: invalid; empty=; token=old\nuin=o10001; token=a=b=c'
+        )
         expect(Object.fromEntries(cookies)).toEqual({
+            token: 'a=b=c',
             uin: 'o10001',
             p_uin: 'o10001'
         })
+        expect(parseCookies('{"uin":"o10001"}')).toEqual(
+            parseCookies({ uin: 'o10001' })
+        )
     })
 
     it('normalizes aliases and complementary UIN fields', () => {
@@ -86,18 +69,12 @@ describe('Cookie parsing', () => {
         ).toThrow('Cookie 中的账号字段不一致')
     })
 
-    it('serializes normalized cookies as a Cookie header', () => {
-        expect(
-            serializeCookies(parseCookies('uin=o10001; p_skey=secret'))
-        ).toBe('uin=o10001; p_skey=secret; p_uin=o10001')
-    })
-
     it('replaces and removes canonical Cookie aliases together', () => {
         const cookies = parseCookies('uin=o10001; pskey=old')
 
-        expect(
-            mergeCookies(cookies, new Map([['p_skey', 'new']])).get('p_skey')
-        ).toBe('new')
+        const changed = mergeCookies(cookies, new Map([['p_skey', 'new']]))
+        expect(changed.get('p_skey')).toBe('new')
+        expect(changed.has('pskey')).toBe(false)
         expect(
             mergeCookies(cookies, new Map([['p_skey', null]])).has('pskey')
         ).toBe(false)

@@ -406,7 +406,7 @@ function createSession(onSessionChange?: () => void): SessionState {
             cookies: 'uin=o10001; p_skey=secret',
             tokens: { '10001': 'token' }
         },
-        { onSessionChange }
+        onSessionChange
     )
 }
 

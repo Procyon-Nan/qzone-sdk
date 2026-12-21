@@ -1,12 +1,12 @@
 import { QzoneValidationError } from '../errors.js'
 import type { QzoneCookieInput, QzoneId } from '../types.js'
 
-const COOKIE_ALIASES: Readonly<Record<string, string>> = {
-    pskey: 'p_skey',
-    gtk: 'g_tk',
-    bkn: 'g_tk',
-    csrf_token: 'g_tk'
-}
+const COOKIE_ALIASES = new Map([
+    ['pskey', 'p_skey'],
+    ['gtk', 'g_tk'],
+    ['bkn', 'g_tk'],
+    ['csrf_token', 'g_tk']
+])
 
 const UIN_KEYS = ['uin', 'p_uin', 'ptui_loginuin', 'luin'] as const
 
@@ -16,17 +16,11 @@ export function parseCookies(input: QzoneCookieInput): Map<string, string> {
     }
 
     const text = input.trim()
-    if (!text) {
-        return new Map()
-    }
-
     if (text.startsWith('{') || text.startsWith('[')) {
         return parseCookieJson(text)
     }
 
-    const header = text.toLowerCase().startsWith('cookie:')
-        ? text.slice(text.indexOf(':') + 1).trim()
-        : text
+    const header = text.replace(/^cookie:/iu, '')
     const entries: Array<readonly [string, unknown]> = []
 
     for (const part of header.split(/[;\r\n]+/u)) {
@@ -72,21 +66,15 @@ export function mergeCookies(
     cookies: ReadonlyMap<string, string>,
     updates: ReadonlyMap<string, string | null>
 ): Map<string, string> {
-    const merged = new Map(cookies)
-
+    const changes = new Map<string, [string, string | null]>()
     for (const [key, value] of updates) {
-        const canonical = canonicalCookieKey(key)
-        for (const existingKey of merged.keys()) {
-            if (canonicalCookieKey(existingKey) === canonical) {
-                merged.delete(existingKey)
-            }
-        }
-        if (value !== null) {
-            merged.set(key, value)
-        }
+        changes.set(canonicalCookieKey(key), [key, value])
     }
-
-    return normalizeCookies(merged)
+    const merged = new Map<string, string>()
+    for (const [key, value] of cookies) {
+        if (!changes.has(canonicalCookieKey(key))) merged.set(key, value)
+    }
+    return normalizeCookies(changes.values(), merged)
 }
 
 function parseCookieJson(text: string): Map<string, string> {
@@ -105,10 +93,9 @@ function parseCookieJson(text: string): Map<string, string> {
 }
 
 function normalizeCookies(
-    entries: Iterable<readonly [string, unknown]>
+    entries: Iterable<readonly [string, unknown]>,
+    cookies = new Map<string, string>()
 ): Map<string, string> {
-    const cookies = new Map<string, string>()
-
     for (const [rawKey, rawValue] of entries) {
         if (rawValue === null || rawValue === undefined) {
             continue
@@ -125,7 +112,7 @@ function normalizeCookies(
 
     for (const [key, value] of cookies) {
         const canonical = canonicalCookieKey(key)
-        if (canonical && !cookies.has(canonical)) {
+        if (!cookies.has(canonical)) {
             cookies.set(canonical, value)
         }
     }
@@ -143,7 +130,7 @@ function normalizeCookies(
 
 function canonicalCookieKey(key: string): string {
     const normalized = key.toLowerCase().replaceAll('-', '_')
-    return COOKIE_ALIASES[normalized] ?? key
+    return COOKIE_ALIASES.get(normalized) ?? key
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
