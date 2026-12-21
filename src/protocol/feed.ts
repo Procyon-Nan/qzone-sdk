@@ -34,16 +34,22 @@ const HAS_MORE_KEYS = [
     'hasMoreFeeds',
     'has_more'
 ] as const
+
 export function parseFeedPage(
     value: unknown,
     defaultAuthorId: QzoneId = ''
 ): ProtocolFeedPage {
-    const page = normalizeFeedPage(value)
+    const root = Array.isArray(value)
+        ? { data: value }
+        : (asRecord(value) ?? {})
+    const page = normalizeFeedPage(root)
     const pageItems = extractRawItems(page)
-    const rawItems = pageItems.length > 0 ? pageItems : extractRawItems(value)
+    const rawItems =
+        pageItems.length || page === root ? pageItems : extractRawItems(root)
     const items = rawItems.flatMap((raw) => {
+        if (toBoolean(raw.is_ad)) return []
         const parsed = parseProtocolPost(raw, defaultAuthorId)
-        return parsed.id && parsed.authorId && !isIgnored(raw, parsed)
+        return parsed.id && parsed.authorId && !isIgnored(parsed)
             ? [parsed]
             : []
     })
@@ -55,11 +61,7 @@ export function parseFeedPage(
     })
 }
 
-function normalizeFeedPage(value: unknown): ProtocolRecord {
-    if (Array.isArray(value)) {
-        return { data: value }
-    }
-    const root = asRecord(value) ?? {}
+function normalizeFeedPage(root: ProtocolRecord): ProtocolRecord {
     if (hasList(root)) {
         return root
     }
@@ -76,14 +78,7 @@ function normalizeFeedPage(value: unknown): ProtocolRecord {
     return firstRecord(root, ['feedpage', 'main']) ?? root
 }
 
-function extractRawItems(value: unknown): readonly ProtocolRecord[] {
-    if (Array.isArray(value)) {
-        return asRecords(value)
-    }
-    const page = asRecord(value)
-    if (!page) {
-        return []
-    }
+function extractRawItems(page: ProtocolRecord): readonly ProtocolRecord[] {
     for (const key of LIST_KEYS) {
         const value = page[key]
         if (Array.isArray(value)) {
@@ -104,18 +99,12 @@ function hasList(value: ProtocolRecord): boolean {
     return LIST_KEYS.some((key) => Array.isArray(value[key]))
 }
 
-function isIgnored(
-    raw: ProtocolRecord,
-    post: ReturnType<typeof parseProtocolPost>
-): boolean {
-    const nickname = post.authorNickname.toLowerCase()
+function isIgnored(post: ReturnType<typeof parseProtocolPost>): boolean {
     return (
         post.action.appId === 6600 ||
-        post.id.toLowerCase().startsWith('advertisement_') ||
-        post.id.toLowerCase().startsWith('advertise_') ||
-        post.id.toLowerCase().startsWith('ad_') ||
+        /^(?:advertisement|advertise|ad)_/iu.test(post.id) ||
         post.authorId === '20050606' ||
-        (post.action.appId === 5000 && nickname.includes('qzone')) ||
-        toBoolean(raw.is_ad)
+        (post.action.appId === 5000 &&
+            post.authorNickname.toLowerCase().includes('qzone'))
     )
 }

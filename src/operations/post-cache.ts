@@ -15,20 +15,17 @@ export class PostCache {
         exactIdentity?: string
     ): ProtocolPost | undefined {
         const identities = this.#references.get(referenceKey(authorId, postId))
-        if (!exactIdentity && identities && identities.size > 1) {
+        if (!identities) return
+        if (!exactIdentity && identities.size > 1) {
             throw new QzoneValidationError(
                 '动态 ID 对应多个上传批次，请传入 listFeeds 返回的完整动态对象'
             )
         }
-        const identity = exactIdentity ?? identities?.values().next().value
-        const post =
-            identity && identities?.has(identity)
-                ? this.#posts.get(identity)
-                : undefined
-        if (identity && post) {
-            this.#posts.delete(identity)
-            this.#posts.set(identity, post)
-        }
+        const identity = exactIdentity ?? identities.values().next().value!
+        if (!identities.has(identity)) return
+        const post = this.#posts.get(identity)!
+        this.#posts.delete(identity)
+        this.#posts.set(identity, post)
         return post
     }
 
@@ -36,37 +33,36 @@ export class PostCache {
         const identity = postIdentity(post)
         const reference = referenceKey(post.authorId, post.id)
         const identities = this.#references.get(reference) ?? new Set<string>()
-        // A type correction replaces the former entry; album batches coexist.
-        for (const previous of identities) {
-            if (this.#posts.get(previous)?.action.appId !== post.action.appId) {
-                this.#posts.delete(previous)
-                identities.delete(previous)
-            }
+        // 同一引用只保存一种动态类型，属于同一相册的多个上传批次可以共存。
+        const first = identities.values().next().value
+        if (
+            first &&
+            this.#posts.get(first)!.action.appId !== post.action.appId
+        ) {
+            for (const previous of identities) this.#posts.delete(previous)
+            identities.clear()
         }
         this.#posts.delete(identity)
         this.#posts.set(identity, post)
         identities.add(identity)
         this.#references.set(reference, identities)
         if (this.#posts.size > MAX_POST_CACHE_ENTRIES) {
-            const oldest = this.#posts.values().next().value
-            if (oldest) this.delete(oldest)
+            this.delete(this.#posts.values().next().value!)
         }
     }
 
     setPage(page: ProtocolFeedPage): void {
         for (const post of page.items) {
-            const current = this.get(post.authorId, post.id, postIdentity(post))
+            const current = this.#posts.get(postIdentity(post))
             this.set(
-                current?.commentsComplete && !post.commentsComplete
+                current?.commentsComplete &&
+                    !post.commentsComplete &&
+                    post.commentCount <= current.commentCount
                     ? Object.freeze({
                           ...post,
-                          commentCount: Math.max(
-                              post.commentCount,
-                              current.commentCount
-                          ),
+                          commentCount: current.commentCount,
                           comments: current.comments,
-                          commentsComplete: true,
-                          commentSnapshotPresent: current.commentSnapshotPresent
+                          commentsComplete: true
                       })
                     : post
             )
@@ -76,10 +72,10 @@ export class PostCache {
     delete(post: ProtocolPost): void {
         const reference = referenceKey(post.authorId, post.id)
         const identity = postIdentity(post)
-        this.#posts.delete(identity)
-        const identities = this.#references.get(reference)
-        identities?.delete(identity)
-        if (!identities?.size) this.#references.delete(reference)
+        if (!this.#posts.delete(identity)) return
+        const identities = this.#references.get(reference)!
+        identities.delete(identity)
+        if (!identities.size) this.#references.delete(reference)
     }
 
     clear(): void {

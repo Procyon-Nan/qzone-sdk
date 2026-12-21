@@ -83,7 +83,7 @@ export class QzoneClient {
         this.#feeds = new FeedOperations(this.#session, read, this.#postCache)
         this.#posts = new PostOperations(read, this.#postCache)
         this.#updates = new UpdateOperations(read, this.#feeds, this.#posts)
-        this.#comments = new CommentOperations(this.#session, read, this.#posts)
+        this.#comments = new CommentOperations(read, this.#posts)
         const write = new QzoneWriteApi(this.#session, transport)
         this.#publish = new PublishOperations(
             this.#session,

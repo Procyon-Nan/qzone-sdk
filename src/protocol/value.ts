@@ -35,17 +35,6 @@ export function asRecords(value: unknown): readonly ProtocolRecord[] {
     return [record]
 }
 
-export function asRecordValues(value: unknown): readonly ProtocolRecord[] {
-    const record = asRecord(value)
-    if (!record) {
-        return []
-    }
-    return Object.values(record).flatMap((item) => {
-        const child = asRecord(item)
-        return child ? [child] : []
-    })
-}
-
 export function firstRecord(
     record: ProtocolRecord,
     keys: readonly string[]

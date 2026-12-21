@@ -3,7 +3,6 @@ import { htmlToText } from './html.js'
 import { extractCreatedAt } from './time.js'
 import {
     asRecord,
-    asRecordValues,
     asRecords,
     firstRecord,
     firstValue,
@@ -39,188 +38,120 @@ const COMMENT_KEYS = [
 const ROOT_COUNT_KEYS = ['num', 'commentcount', 'total'] as const
 const RAW_ROOT_COUNT_KEYS = ['cmtnum', 'commentnum'] as const
 const REPLY_COUNT_KEYS = ['replynum', 'replyNum', 'reply_num'] as const
-const REPLY_DISPLAY_MARKERS = [
-    /^@\{uin:(\d+),nick:([^,{}:]*),auto:1\} ?([\s\S]*)$/u,
-    /^@\{uin:(\d+),nick:([^,{}:]*),who:1,auto:1\} ?([\s\S]*)$/u
-] as const
-const REPLY_NICKNAME_ESCAPES: Readonly<Record<string, string>> = {
-    '%25': '%',
-    '%2C': ',',
-    '%7D': '}',
-    '%7B': '{',
-    '%3A': ':'
-}
-
-export interface ProtocolCommentSnapshot {
-    readonly items: readonly QzoneComment[]
-    readonly rootCount: number
-    readonly reportedCount: number | null
-    readonly complete: boolean
-    readonly present: boolean
-}
+const REPLY_DISPLAY_MARKER =
+    /^@\{uin:(\d+),nick:([^,{}:]*),(?:who:1,)?auto:1\} ?([\s\S]*)$/u
 
 interface RootState {
-    readonly expectedReplyCounts: number[]
-    readonly replies: Set<string>
-}
-
-interface CommentSources {
-    readonly candidates: readonly unknown[]
-    readonly reportedCounts: readonly number[]
-    readonly present: boolean
-}
-
-export function parseComments(value: unknown): readonly QzoneComment[] {
-    return parseCommentSnapshot(value).items
+    readonly reference: CommentReference
+    readonly expected: number[]
+    replies: number
 }
 
 export function serializeReplyDisplayMarker(target: QzoneUser): string {
-    return `@{uin:${target.id},nick:${encodeReplyNickname(target.nickname)},auto:1}`
+    const nickname = target.nickname.replace(/[%{},:]/gu, encodeURIComponent)
+    return `@{uin:${target.id},nick:${nickname},auto:1}`
 }
 
-export function parseCommentSnapshot(value: unknown): ProtocolCommentSnapshot {
-    const payload = asRecord(value)
-    if (!payload) {
-        return emptySnapshot()
-    }
-
-    const { candidates, reportedCounts, present } =
-        collectCommentSources(payload)
-    const { items, roots } = parseCommentTree(candidates)
-    const rootCount = roots.size
-    const totalsComplete =
-        reportedCounts.length > 0 &&
-        reportedCounts.every((count) => count === rootCount)
-    const repliesComplete = [...roots.values()].every(
-        (state) =>
-            state.expectedReplyCounts.length > 0 &&
-            state.expectedReplyCounts.every(
-                (count) => count === state.replies.size
-            )
-    )
-    return Object.freeze({
-        items: Object.freeze(items),
-        rootCount,
-        reportedCount:
-            reportedCounts.length > 0 ? Math.max(...reportedCounts) : null,
-        complete: totalsComplete && repliesComplete,
-        present
-    })
-}
-
-function collectCommentSources(payload: ProtocolRecord): CommentSources {
-    const candidates: unknown[] = []
-    const reportedCounts: number[] = []
-    let present = false
-    const collect = (record: ProtocolRecord, key: string): void => {
-        if (Object.hasOwn(record, key)) {
-            present = true
-            candidates.push(record[key])
-        }
-    }
-
+export function parseCommentSnapshot(payload: ProtocolRecord) {
     const comment = asRecord(payload.comment)
-    if (comment) {
-        collect(comment, 'comments')
-        collect(comment, 'commentlist')
-        collect(comment, 'list')
-        collectCounts(comment, ROOT_COUNT_KEYS, reportedCounts)
-    }
-    collect(payload, 'comments')
-    collect(payload, 'commentlist')
-    collect(payload, 'list_3')
-    collectCounts(payload, RAW_ROOT_COUNT_KEYS, reportedCounts)
-    if (
-        Object.hasOwn(payload, 'total') &&
-        (Object.hasOwn(payload, 'comments') ||
-            Object.hasOwn(payload, 'commentlist'))
-    ) {
-        collectCounts(payload, ['total'], reportedCounts)
-    }
-
     const data = asRecord(payload.data)
-    if (data) {
-        collect(data, 'comments')
-        collect(data, 'commentlist')
-        collectCounts(data, RAW_ROOT_COUNT_KEYS, reportedCounts)
+    const totals: number[] = []
+    if (comment) collectCounts(comment, ROOT_COUNT_KEYS, totals)
+    for (const source of [payload, data]) {
+        if (!source) continue
+        collectCounts(source, RAW_ROOT_COUNT_KEYS, totals)
         if (
-            Object.hasOwn(data, 'total') &&
-            (Object.hasOwn(data, 'comments') ||
-                Object.hasOwn(data, 'commentlist'))
+            Object.hasOwn(source, 'comments') ||
+            Object.hasOwn(source, 'commentlist')
         ) {
-            collectCounts(data, ['total'], reportedCounts)
+            collectCounts(source, ['total'], totals)
         }
     }
-    if (reportedCounts.length > 0) {
-        present = true
-    }
 
-    return { candidates, reportedCounts, present }
-}
-
-function parseCommentTree(candidates: readonly unknown[]): {
-    readonly items: QzoneComment[]
-    readonly roots: Map<string, RootState>
-} {
-    const result: QzoneComment[] = []
+    const items: QzoneComment[] = []
     const seen = new Set<string>()
     const roots = new Map<string, RootState>()
-    const append = (
+    let valid = true
+    function append(
         raw: ProtocolRecord,
         parent: CommentReference | null,
-        threadRoot: CommentReference | null,
-        kind: 'comment' | 'reply'
-    ): void => {
-        const parsed = parseComment(raw, parent, threadRoot, kind)
-        const reference = commentReference(parsed)
-        const key = reference ? commentKey(parsed) : null
-        let childRoot = threadRoot
-
-        if (reference && key) {
+        root: RootState | null,
+        kind: QzoneComment['kind']
+    ): void {
+        const parsed = parseComment(raw, parent, root?.reference ?? null, kind)
+        if (parsed.id && parsed.author.id) {
+            parent = Object.freeze({
+                id: parsed.id,
+                authorId: parsed.author.id
+            })
+            const key = commentKey(parsed)
             if (kind === 'comment') {
-                childRoot = reference
-                const rootKey = referenceKey(reference)
-                const state = roots.get(rootKey) ?? {
-                    expectedReplyCounts: [],
-                    replies: new Set<string>()
+                root = roots.get(key) ?? {
+                    reference: parent,
+                    expected: [],
+                    replies: 0
                 }
-                collectCounts(raw, REPLY_COUNT_KEYS, state.expectedReplyCounts)
-                roots.set(rootKey, state)
-            } else if (threadRoot) {
-                roots.get(referenceKey(threadRoot))?.replies.add(key)
+                collectCounts(raw, REPLY_COUNT_KEYS, root.expected)
+                roots.set(key, root)
             }
             if (!seen.has(key)) {
                 seen.add(key)
-                result.push(parsed)
+                items.push(parsed)
+                if (kind === 'reply') {
+                    if (root) root.replies++
+                    else valid = false
+                }
             }
+        } else if (parsed.id || parsed.author.id || parsed.content) {
+            valid = false
         }
 
-        const childParent = reference ?? parent
-        for (const replyKey of REPLY_KEYS) {
-            for (const reply of commentRecords(raw[replyKey])) {
-                append(reply, childParent, childRoot, 'reply')
+        for (const key of REPLY_KEYS) {
+            for (const reply of commentRecords(raw[key])) {
+                append(reply, parent, root, 'reply')
             }
         }
     }
 
-    for (const candidate of candidates) {
-        for (const raw of commentRecords(candidate)) {
+    for (const source of [
+        comment?.comments,
+        comment?.commentlist,
+        comment?.list,
+        payload.comments,
+        payload.commentlist,
+        payload.list_3,
+        data?.comments,
+        data?.commentlist
+    ]) {
+        for (const raw of commentRecords(source)) {
             append(raw, null, null, 'comment')
         }
     }
 
-    return { items: result, roots }
+    return {
+        items: Object.freeze(items),
+        rootCount: roots.size,
+        reportedCount: totals.length ? Math.max(...totals) : null,
+        complete:
+            valid &&
+            matchesCounts(totals, roots.size) &&
+            [...roots.values()].every((root) =>
+                matchesCounts(root.expected, root.replies)
+            )
+    }
+}
+
+function matchesCounts(counts: readonly number[], size: number): boolean {
+    return counts.length > 0 && counts.every((count) => count === size)
 }
 
 function commentRecords(value: unknown): readonly ProtocolRecord[] {
-    const records = asRecords(value)
-    if (Array.isArray(value) || records.length === 0) {
-        return records
-    }
-    const record = records[0]
-    return record && COMMENT_KEYS.some((key) => Object.hasOwn(record, key))
-        ? records
-        : asRecordValues(record)
+    if (Array.isArray(value)) return asRecords(value)
+    const record = asRecord(value)
+    if (!record) return []
+    return COMMENT_KEYS.some((key) => Object.hasOwn(record, key))
+        ? [record]
+        : asRecords(Object.values(record))
 }
 
 function parseComment(
@@ -250,71 +181,31 @@ function parseComment(
             ])
         )
     )
-    const { content, replyToUser } =
-        kind === 'reply'
-            ? parseReplyDisplayMarker(rawContent)
-            : { content: rawContent, replyToUser: null }
+    const marker = kind === 'reply' && REPLY_DISPLAY_MARKER.exec(rawContent)
     const declaredParent = toText(
         firstValue(raw, ['parentId', 'parent_tid'])
     ).trim()
     return Object.freeze({
         id,
         author: Object.freeze({ id: authorId, nickname }),
-        content,
+        content: marker ? marker[3]! : rawContent,
         createdAt: extractCreatedAt(raw),
         parentId: parent?.id ?? (declaredParent || null),
         threadRoot,
         // Observed legacy list_3 replies do not expose a reliable target author.
         // A structural container must not be promoted to an actual reply target.
         replyTo: null,
-        replyToUser,
+        replyToUser: marker
+            ? Object.freeze({
+                  id: marker[1]!,
+                  nickname: marker[2]!.replace(
+                      /%(?:25|2c|7d|7b|3a)/giu,
+                      decodeURIComponent
+                  )
+              })
+            : null,
         kind
     })
-}
-
-function parseReplyDisplayMarker(content: string): {
-    readonly content: string
-    readonly replyToUser: QzoneUser | null
-} {
-    for (const pattern of REPLY_DISPLAY_MARKERS) {
-        const match = pattern.exec(content)
-        if (!match) {
-            continue
-        }
-        return {
-            content: match[3] ?? '',
-            replyToUser: Object.freeze({
-                id: match[1]!,
-                nickname: decodeReplyNickname(match[2] ?? '')
-            })
-        }
-    }
-    return { content, replyToUser: null }
-}
-
-function encodeReplyNickname(value: string): string {
-    return value
-        .replace(/%/gu, '%25')
-        .replace(/,/gu, '%2C')
-        .replace(/\}/gu, '%7D')
-        .replace(/\{/gu, '%7B')
-        .replace(/:/gu, '%3A')
-}
-
-function decodeReplyNickname(value: string): string {
-    return value.replace(/%(?:25|2c|7d|7b|3a)/giu, (encoded) => {
-        return REPLY_NICKNAME_ESCAPES[encoded.toUpperCase()] ?? encoded
-    })
-}
-
-function commentReference(comment: QzoneComment): CommentReference | null {
-    return comment.id && comment.author.id
-        ? Object.freeze({ id: comment.id, authorId: comment.author.id })
-        : null
-}
-
-function referenceKey(reference: CommentReference): string {
-    return `${reference.id}\u0000${reference.authorId}`
 }
 
 export function commentKey(comment: QzoneComment): string {
@@ -341,14 +232,4 @@ function collectCounts(
             result.push(count)
         }
     }
-}
-
-function emptySnapshot(): ProtocolCommentSnapshot {
-    return Object.freeze({
-        items: Object.freeze([]),
-        rootCount: 0,
-        reportedCount: null,
-        complete: false,
-        present: false
-    })
 }

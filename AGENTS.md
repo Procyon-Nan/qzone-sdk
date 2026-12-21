@@ -93,13 +93,11 @@ qzone-sdk/
 │   │   ├── harness.spec.ts # 真实 E2E 证据脱敏与错误摘要测试
 │   │   └── qzone.e2e.spec.ts # 专用账号全能力顺序验收与安全清理
 │   ├── internal/
-│   │   ├── cursor.spec.ts  # 游标实例及请求上下文隔离测试
 │   │   ├── post-cache.spec.ts # 动态身份、多批次隔离与缓存淘汰测试
-│   │   └── write-queue.spec.ts # 写队列顺序、取消与关闭测试
+│   │   └── write-queue.spec.ts # 写队列顺序、取消与失败恢复测试
 │   ├── operations/
 │   │   ├── feed.spec.ts    # 三类 Feed、回退、分页与详情集成测试
-│   │   ├── album-comments.spec.ts # 相册评论定位、跨客户端恢复与目标隔离测试
-│   │   ├── comments.spec.ts  # 评论节点限流、续页、完整性与取消测试
+│   │   ├── album-comments.spec.ts # 相册评论定位、游标分页、跨客户端恢复与目标隔离测试
 │   │   ├── mutation.spec.ts # 评论、点赞、删除和故障语义测试
 │   │   ├── mood-auth.spec.ts # 说说读取鉴权提示及凭据来源测试
 │   │   ├── updates.spec.ts # 计数、跨页补查与通知定位测试

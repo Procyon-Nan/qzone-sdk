@@ -15,7 +15,6 @@ export interface ProtocolPostAction {
     readonly appId: number
     readonly currentLikeKey: string
     readonly unlikeKey: string
-    readonly topicId: string
     readonly businessParameters: Readonly<Record<string, unknown>>
 }
 
@@ -54,7 +53,6 @@ export interface ProtocolPost {
     readonly share?: Partial<QzoneShareCard>
     readonly comments: readonly QzoneComment[]
     readonly commentsComplete: boolean
-    readonly commentSnapshotPresent: boolean
     readonly action: ProtocolPostAction
 }
 
@@ -171,7 +169,7 @@ export function toPublicPost(post: ProtocolPost): QzonePost {
         media: Object.freeze(
             post.media.filter((m) => m.kind !== 'video' || m.url)
         ),
-        comments: Object.freeze([...post.comments]),
+        comments: post.comments,
         commentsComplete: post.commentsComplete
     })
 }

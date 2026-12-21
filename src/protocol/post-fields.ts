@@ -18,25 +18,18 @@ const HTML_KEYS = [
 
 export function extractPostId(raw: ProtocolRecord): string {
     const common = firstRecord(raw, ['common', 'comm', 'cell_comm', 'cellComm'])
-    const values = [
-        firstValue(raw, ['fid', 'tid', 'cellid', 'feedid', 'feedId']),
-        firstRecord(raw, ['id', 'cell_id', 'cellId'])?.cellid,
-        common?.ugcrightkey,
-        common?.ugckey,
-        firstValue(raw, ['ugcrightkey', 'ugckey', 'key']),
-        extractMarkupAttribute(raw, 'data-fid'),
-        extractMarkupAttribute(raw, 'data-tid'),
+    const text =
+        toText(
+            firstValue(raw, ['fid', 'tid', 'cellid', 'feedid', 'feedId'])
+        ).trim() ||
+        toText(firstRecord(raw, ['id', 'cell_id', 'cellId'])?.cellid).trim() ||
+        toText(common?.ugcrightkey).trim() ||
+        toText(common?.ugckey).trim() ||
+        toText(firstValue(raw, ['ugcrightkey', 'ugckey', 'key'])).trim() ||
+        extractMarkupAttribute(raw, 'data-fid') ||
+        extractMarkupAttribute(raw, 'data-tid') ||
         extractMarkupAttribute(raw, 'data-cellid')
-    ]
-    for (const value of values) {
-        const text = toText(value).trim()
-        if (text) {
-            return /^\d+_\d+_[^_]+_?$/u.test(text)
-                ? (text.split('_')[2] ?? text)
-                : text
-        }
-    }
-    return ''
+    return /^\d+_\d+_([^_]+)_?$/u.exec(text)?.[1] ?? text
 }
 
 export function resolvePostAuthor(raw: ProtocolRecord) {
@@ -50,24 +43,22 @@ export function resolvePostAuthor(raw: ProtocolRecord) {
         info ??
         firstRecord(raw, ['cell_userinfo', 'cellUserInfo', 'user']) ??
         {}
-    for (const value of [
-        firstValue(raw, [
-            'uin',
-            'opuin',
-            'owneruin',
-            'ownerUin',
-            'fuin',
-            'hostuin',
-            'hostUin'
-        ]),
-        user.uin,
-        extractMarkupAttribute(raw, 'data-uin'),
-        extractMarkupAttribute(raw, 'data-opuin')
-    ]) {
-        const id = toId(value)
-        if (id) return { id, fields: raw, user }
-    }
-    return { id: '', fields: raw, user }
+    const id =
+        toId(
+            firstValue(raw, [
+                'uin',
+                'opuin',
+                'owneruin',
+                'ownerUin',
+                'fuin',
+                'hostuin',
+                'hostUin'
+            ])
+        ) ||
+        toId(user.uin) ||
+        toId(extractMarkupAttribute(raw, 'data-uin')) ||
+        toId(extractMarkupAttribute(raw, 'data-opuin'))
+    return { id, fields: raw, user }
 }
 
 export function extractContent(raw: ProtocolRecord, appId: number): string {
@@ -126,15 +117,4 @@ export function extractMarkupAttribute(
         }
     }
     return ''
-}
-
-export function normalizeUrl(value: unknown): string {
-    const text = toText(value).trim()
-    const source = text.startsWith('//') ? `https:${text}` : text
-    try {
-        const url = new URL(source)
-        return ['http:', 'https:'].includes(url.protocol) ? source : ''
-    } catch {
-        return ''
-    }
 }

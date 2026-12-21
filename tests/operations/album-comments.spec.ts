@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import {
+    QzoneCancelledError,
     QzoneClient,
     QzoneParseError,
     QzoneValidationError
@@ -7,485 +8,351 @@ import {
 import { createFakeFetch, type FakeFetchStep } from '../support/fake-fetch.js'
 import { jsonResponse, textResponse } from '../support/fixtures.js'
 
-// Shapes observed in the mobile feed and PC batch-comments response.
-function album(batch = 'batch-a', video = false) {
+function album(subid = 'a', video = false) {
     return {
-        comm: { appid: 4, time: 1_790_000_000 },
-        id: { cellid: 'album', subid: batch },
-        userinfo: { user: { uin: 10002, nickname: '作者' } },
-        operation: { busi_param: { 1: `photo-${batch}`, 20: 'album' } },
+        comm: { appid: 4 },
+        id: { cellid: 'album', subid },
+        userinfo: { user: { uin: 10002 } },
+        operation: { busi_param: { 1: `photo-${subid}`, 20: 'album' } },
         ...(video
             ? {
                   video: {
-                      videoid: 'vid',
-                      videourl: 'https://video.qq.com/list.mp4'
+                      videoid: 'clip',
+                      videourl: 'https://video.qq.com/list.mp4',
+                      lloc: ''
                   }
               }
             : {
                   pic: {
                       albumid: 'album',
-                      picdata: {
-                          pic: [
-                              {
-                                  lloc: `photo-${batch}`,
-                                  photourl: {
-                                      1: { url: 'https://qpic.cn/list.jpg' }
-                                  }
-                              }
-                          ]
-                      }
+                      picdata: { pic: [{ lloc: `photo-${subid}` }] }
                   }
               })
     }
 }
 
-function detail(batch = 'batch-a', video = false) {
-    return jsonResponse({
-        code: 0,
+const detail = (subid = 'a') =>
+    jsonResponse({
         data: {
-            cell_id: { cellid: 'album', subid: batch },
+            cell_id: { cellid: 'album', subid },
             cell_comm: { appid: 4 },
-            cell_userinfo: { user: { uin: 10002 } },
-            ...(video
-                ? {
-                      cell_video: {
-                          videoid: 'vid',
-                          videourl: 'https://video.qq.com/detail.mp4'
-                      }
-                  }
-                : {}),
-            // Unrelated H5 preview must not be merged into batch comments.
-            comment: {
-                num: 153,
-                comments: [{ id: 'wrong', uin: '10003', content: '相册留言' }]
-            }
+            comment: { num: 153, comments: [{ id: 'preview', uin: '10003' }] }
         }
     })
+const root = (id = 1, reply = false) => ({
+    id,
+    content: '评论',
+    poster: { id: 10003, name: '评论者' },
+    replies: reply
+        ? [
+              {
+                  id: 2,
+                  content: '回复',
+                  postTime: Math.floor(Date.now() / 1000),
+                  poster: { id: 10001 }
+              }
+          ]
+        : []
+})
+function page(comments = [root()], total = comments.length, combined = total) {
+    const data = { total, cmt_reply_total: combined, comments }
+    return textResponse(`callback(${JSON.stringify({ data })});`)
 }
-
-function commentPage() {
-    return textResponse(
-        `callback(${JSON.stringify({
-            code: 0,
-            data: {
-                total: 1,
-                cmt_reply_total: 1,
-                comments: [
-                    {
-                        id: 1,
-                        content: '评论',
-                        postTime: 1_790_000_001,
-                        poster: { id: 10003, name: '评论者' },
-                        replies: []
-                    }
-                ]
-            }
-        })});`
-    )
-}
-
-function profile(rows: readonly Record<string, unknown>[]) {
+function profile(rows: unknown[]) {
+    const data = [{ data: {} }, { data: { vFeeds: rows, hasmore: 0 } }]
     return textResponse(`<script>window.shine0callback=function(){return "abc123";};
-        var FrontPage={data:${JSON.stringify([{ data: {} }, { data: { vFeeds: rows, hasmore: 0 } }])}};</script>`)
+        var FrontPage={data:${JSON.stringify(data)}};</script>`)
 }
-
-async function setup(
-    rows: readonly Record<string, unknown>[],
-    steps: FakeFetchStep[]
-) {
-    const fake = createFakeFetch([profile(rows), ...steps])
+function create(steps: FakeFetchStep[]) {
+    const { fetch, calls } = createFakeFetch(steps)
     const client = new QzoneClient({
-        session: { cookies: 'uin=o10001; p_skey=secret' },
-        fetch: fake.fetch
+        session: { cookies: 'uin=o10001; p_skey=test' },
+        fetch
     })
-    const listed = await client.listFeeds({
+    return { client, calls }
+}
+async function setup(steps: FakeFetchStep[], rows: unknown[] = [album()]) {
+    const { client, calls } = create([profile(rows), ...steps])
+    const { items } = await client.listFeeds({
         scope: 'profile',
-        userId: '10002',
-        limit: 20
+        userId: '10002'
     })
-    return { client, fake, listed }
+    return { client, calls, items, post: items[0]! }
 }
 
-describe('Album comment targets', () => {
-    it('keeps getPost limited to the detail request', async () => {
-        const { client, listed, fake } = await setup([album()], [detail()])
-
-        try {
-            const detailPost = await client.getPost({ post: listed.items[0]! })
-            expect(detailPost.commentsComplete).toBe(false)
-            expect(fake.calls).toHaveLength(2)
-        } finally {
-            await client.close()
-        }
-    })
-
-    it('retains an unbatched video target in another client', async () => {
-        const { client, listed } = await setup([album('', true)], [])
-        const fake = createFakeFetch([
-            profile([]),
-            detail('', true),
-            commentPage()
-        ])
-        const other = new QzoneClient({
-            session: { cookies: 'uin=o10001; p_skey=secret' },
-            fetch: fake.fetch
-        })
-        try {
-            const result = await other.listComments({
-                post: listed.items[0]!
-            })
-            expect(result.complete).toBe(true)
-            expect(result.items).toHaveLength(1)
-            expect(
-                Object.fromEntries(new URL(fake.calls[2]!.url).searchParams)
-            ).toMatchObject({
-                topicId: 'album_photo-_0_0',
-                cmtType: '0',
-                albumId: 'album'
-            })
-        } finally {
-            await client.close()
-            await other.close()
-        }
-    })
-
-    it.each([true, false])(
-        'rejects mismatched video details (subid present=%s)',
-        async (withSubid) => {
-            const wrong = album('', true)
-            wrong.operation.busi_param[1] = 'different-video'
-            const id = withSubid ? wrong.id : { cellid: wrong.id.cellid }
-            const { client, listed, fake } = await setup(
-                [album('', true)],
-                [jsonResponse({ code: 0, data: { ...wrong, id } })]
-            )
-            try {
-                await expect(
-                    client.getPost({ post: listed.items[0]! })
-                ).rejects.toBeInstanceOf(QzoneParseError)
-                expect(fake.calls).toHaveLength(2)
-            } finally {
-                await client.close()
-            }
-        }
+it('keeps unbatched video locators and encodes the H5 parameters once', async () => {
+    const row = album('', true)
+    const params = {
+        1: '素材标识',
+        2: '',
+        5: 'https://user.qzone.qq.com/photo?a=1&b=2',
+        20: 'album',
+        '-100': 'type:11'
+    }
+    const { post } = await setup(
+        [],
+        [{ ...row, operation: { busi_param: params } }]
     )
-
-    it('rejects a detail response for a different upload batch', async () => {
-        const { client, listed, fake } = await setup(
-            [album()],
-            [jsonResponse({ code: 0, data: album('batch-b') })]
-        )
-        try {
-            await expect(
-                client.getPost({ post: listed.items[0]! })
-            ).rejects.toBeInstanceOf(QzoneParseError)
-            expect(fake.calls).toHaveLength(2)
-        } finally {
-            await client.close()
-        }
+    const video = {
+        videoid: 'clip',
+        videourl: 'https://video.qq.com/detail.mp4',
+        coverurl: { 0: { url: 'https://qpic.cn/detail.jpg' } }
+    }
+    const { client, calls } = create([
+        profile([]),
+        jsonResponse({
+            data: { cell_id: row.id, cell_comm: row.comm, cell_video: video }
+        }),
+        page()
+    ])
+    const fresh = await client.getPost({
+        post: JSON.parse(JSON.stringify(post))
     })
+    expect(calls).toHaveLength(2)
+    const request = new URL(calls[1]!.url)
+    expect(request.pathname).toBe('/webapp/json/mqzone_detail/photo')
+    expect(request.searchParams.getAll('busi_param')).toEqual([
+        '1=素材标识&2=&5=https://user.qzone.qq.com/photo?a=1&b=2&20=album&-100=type:11'
+    ])
+    expect(fresh).toMatchObject({
+        key: post.key,
+        commentsComplete: false,
+        media: [
+            {
+                kind: 'video',
+                id: 'clip',
+                url: video.videourl,
+                previewUrl: video.coverurl[0].url
+            }
+        ]
+    })
+    expect((await client.listComments({ post: fresh })).complete).toBe(true)
+    expect(
+        Object.fromEntries(new URL(calls[2]!.url).searchParams)
+    ).toMatchObject({
+        topicId: 'album_素材标识_0_0',
+        cmtType: '0',
+        albumId: 'album'
+    })
+})
 
-    it('restores exact batch details and comments from JSON in a fresh client', async () => {
-        const { client, listed } = await setup([album(), album('batch-b')], [])
-        const fake = createFakeFetch([
-            profile([]),
-            detail('batch-b'),
-            commentPage(),
+it('restores two batches from saved references even when detail omits the batch', async () => {
+    const { items } = await setup([], [album(), album('b')])
+    const { client, calls } = create([
+        profile([]),
+        detail(''),
+        page(),
+        detail('b'),
+        page()
+    ])
+    for (const [i, batch] of ['a', 'b'].entries()) {
+        const { id, authorId, key, locator } = items[i]!
+        const post = JSON.parse(JSON.stringify({ id, authorId, key, locator }))
+        const result = await client.getPost({ post, comments: 'all' })
+        expect(result).toMatchObject({
+            key,
+            commentsComplete: true,
+            commentCount: 1,
+            comments: [{ content: '评论', postKey: key }]
+        })
+        const request = new URL(calls.at(-2)!.url)
+        expect(request.searchParams.get('subid')).toBe(batch)
+        expect(request.searchParams.get('busi_param')).toBe(
+            `1=photo-${batch}&20=album`
+        )
+        const read = new URL(calls.at(-1)!.url)
+        expect(read.searchParams.get('batchId')).toBe(batch)
+        expect(read.searchParams.has('num')).toBe(false)
+    }
+})
+
+it.each([
+    ['batch', album(), detail('b')],
+    [
+        'video',
+        album('', true),
+        jsonResponse({
+            data: { ...album('other', true), id: { cellid: 'album' } }
+        })
+    ],
+    ['material', album('a', true), jsonResponse({ data: album('', true) })]
+] as const)(
+    'rejects a conflicting %s in the detail',
+    async (_label, row, response) => {
+        const { client, post } = await setup([response], [row])
+        await expect(client.getPost({ post })).rejects.toBeInstanceOf(
+            QzoneParseError
+        )
+    }
+)
+
+it('keeps batches distinct without guessing missing material locators', async () => {
+    const rows = [album(), album('b')].map(({ comm, id, userinfo }) => ({
+        comm,
+        id,
+        userinfo
+    }))
+    const { client, items, calls, post } = await setup([detail('b')], rows)
+    await expect(client.listComments({ post })).rejects.toBeInstanceOf(
+        QzoneValidationError
+    )
+    await expect(
+        client.getPost({ post: { id: post.id, authorId: post.authorId } })
+    ).rejects.toBeInstanceOf(QzoneValidationError)
+    const fresh = await client.getPost({ post: items[1]!, comments: 'all' })
+    expect(fresh.commentsComplete).toBe(false)
+    expect(calls).toHaveLength(2)
+    expect(new URL(calls[1]!.url).searchParams.get('subid')).toBe('b')
+})
+
+it('drains replies and rejects the wrong cursor, comment or locator before writing', async () => {
+    const { client, items, post, calls } = await setup(
+        [page([root(1, true)], 1, 2)],
+        [album(), album('b'), album('', true)]
+    )
+    const first = await client.listComments({ post, limit: 1 })
+    expect(first).toMatchObject({
+        complete: false,
+        items: [{ kind: 'comment' }]
+    })
+    const cursor = first.nextCursor!
+    await expect(
+        client.listComments({ post, limit: 2, cursor })
+    ).rejects.toBeInstanceOf(QzoneValidationError)
+    await expect(
+        client.listComments({ post: items[1]!, limit: 1, cursor })
+    ).rejects.toBeInstanceOf(QzoneValidationError)
+    const next = { post, limit: 1, cursor }
+    await expect(
+        client.listComments({ ...next, signal: AbortSignal.abort() })
+    ).rejects.toBeInstanceOf(QzoneCancelledError)
+    const rest = await client.listComments(next)
+    expect(rest).toMatchObject({
+        complete: true,
+        nextCursor: null,
+        items: [{ kind: 'reply' }]
+    })
+    for (const other of items.slice(1)) {
+        await expect(
+            client.reply({
+                post: other,
+                comment: first.items[0]!,
+                content: '回复'
+            })
+        ).rejects.toBeInstanceOf(QzoneValidationError)
+    }
+    await expect(
+        client.comment({
+            post: { ...post, locator: items[1]!.locator },
+            content: '评论'
+        })
+    ).rejects.toBeInstanceOf(QzoneValidationError)
+    expect(calls).toHaveLength(2)
+})
+
+it('verifies a reply through the independent album endpoint', async () => {
+    const { client, calls, post } = await setup([
+        page(),
+        page(),
+        jsonResponse({ code: 0 }),
+        detail(),
+        page([root(1, true)], 1, 2)
+    ])
+    const first = await client.listComments({ post })
+    const result = await client.reply({
+        post,
+        comment: first.items[0]!,
+        content: '回复'
+    })
+    expect(result.outcome).toBe('verified')
+    const writes = calls.filter((c) => c.method === 'POST')
+    expect(writes).toHaveLength(1)
+    expect(new URL(writes[0]!.url).pathname).toMatch(/cgi_add_icreply_v2$/u)
+})
+
+it('does not verify a like against another batch of the same album', async () => {
+    vi.useFakeTimers()
+    try {
+        const { client, post, calls } = await setup([
             detail(),
-            commentPage()
+            jsonResponse({ ret: 0 }),
+            detail(),
+            detail(),
+            detail(),
+            textResponse('', {
+                status: 302,
+                headers: { location: 'https://user.qzone.qq.com/10001' }
+            }),
+            jsonResponse([{ ...album('b'), like: { isliked: 1 } }])
         ])
-        const fresh = new QzoneClient({
-            session: { cookies: 'uin=o10001; p_skey=test' },
-            fetch: fake.fetch
+        const result = client.like({ post })
+        await vi.advanceTimersByTimeAsync(200)
+        await expect(result).resolves.toMatchObject({ outcome: 'accepted' })
+        expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+        expect(calls.at(-1)?.url).toContain('/feeds/')
+    } finally {
+        vi.useRealTimers()
+    }
+})
+
+it('uses actual root rows for the offset and permits public limits above 100', async () => {
+    const { client, calls, post } = await setup([
+        page([root()], 2, 3),
+        page([root(2, true)], 2, 3)
+    ])
+    const result = await client.listComments({ post, limit: 150 })
+    expect(result.items).toHaveLength(3)
+    expect(result).toMatchObject({
+        commentCount: 2,
+        complete: true,
+        nextCursor: null
+    })
+    expect(
+        calls.slice(1).map((call) => {
+            const query = new URL(call.url).searchParams
+            return [query.get('start'), query.get('num')]
         })
-        try {
-            expect(new Set(listed.items.map((post) => post.key)).size).toBe(2)
-            for (const index of [1, 0]) {
-                const { id, authorId, key, locator } = listed.items[index]!
-                const post = JSON.parse(
-                    JSON.stringify({ id, authorId, key, locator })
-                )
-                const detail = await fresh.getPost({ post, comments: 'all' })
-                expect(detail).toMatchObject({
-                    id,
-                    authorId,
-                    key,
-                    commentsComplete: true,
-                    commentCount: 1
-                })
-                expect(detail.comments.map((c) => c.content)).toEqual(['评论'])
-                const request = new URL(fake.calls.at(-2)!.url)
-                const batch = index ? 'batch-b' : 'batch-a'
-                expect(request.searchParams.get('subid')).toBe(batch)
-                expect(request.searchParams.get('busi_param')).toBe(
-                    `1=photo-${batch}&20=album`
-                )
-                const read = new URL(fake.calls.at(-1)!.url)
-                expect(read.searchParams.get('batchId')).toBe(batch)
-                expect(read.searchParams.has('num')).toBe(false)
-            }
-        } finally {
-            await client.close()
-            await fresh.close()
-        }
-    })
+    ).toEqual([
+        ['0', '150'],
+        ['1', '1']
+    ])
+})
 
-    it('uses the protocol locator when the video record carries an empty material field', async () => {
-        const item = album('', true)
-        const row = {
-            ...item,
-            video: {
-                videoid: 'vid',
-                videourl: 'https://video.qq.com/list.mp4',
-                lloc: ''
-            }
-        }
-        const { client, listed } = await setup(
-            [row],
-            [detail('', true), commentPage()]
-        )
-        try {
-            const post = listed.items[0]!
-            const fresh = await client.getPost({ post, comments: 'all' })
-            expect(fresh.key).toBe(post.key)
-            expect(fresh.commentsComplete).toBe(true)
-        } finally {
-            await client.close()
-        }
-    })
+it.each([
+    ['repeat', page([root()], 2, 3)],
+    ['empty', page([], 2, 3)],
+    ['changed total', page([root(2, true)], 3, 3)],
+    ['changed reply total', page([root(2, true)], 2, 4)],
+    ['missing reply', page([root(2)], 2, 3)]
+] as const)('stops incomplete pagination on %s', async (_reason, next) => {
+    const { client, post, calls } = await setup([page([root()], 2, 3), next])
+    const result = await client.listComments({ post })
+    expect(result).toMatchObject({ complete: false, nextCursor: null })
+    expect(calls).toHaveLength(3)
+})
 
-    it('keeps distinct batch references when the list omits material locators', async () => {
-        const rows = ['batch-a', 'batch-b'].map((batch) => {
-            const { id, comm, userinfo } = album(batch)
-            return { id, comm, userinfo }
-        })
-        const { client, listed, fake } = await setup(rows, [detail('batch-b')])
-        try {
-            expect(new Set(listed.items.map((p) => p.key)).size).toBe(2)
-            const post = listed.items[1]!
-            const result = await client.getPost({ post, comments: 'all' })
-            expect(result.key).toBe(post.key)
-            expect(result.commentsComplete).toBe(false)
-            expect(new URL(fake.calls[1]!.url).searchParams.get('subid')).toBe(
-                'batch-b'
-            )
-            expect(fake.calls).toHaveLength(2)
-        } finally {
-            await client.close()
-        }
-    })
+it('distinguishes an empty batch from an unreported total', async () => {
+    const { client, post } = await setup([
+        jsonResponse({ data: {} }),
+        jsonResponse({ data: { total: 0 } })
+    ])
+    expect((await client.listComments({ post })).complete).toBe(false)
+    expect((await client.listComments({ post })).complete).toBe(true)
+})
 
-    it('rejects a conflicting batch id even if detail omits the material fields', async () => {
-        const { client, listed } = await setup([album()], [detail('batch-b')])
-        try {
-            await expect(
-                client.getPost({ post: listed.items[0]! })
-            ).rejects.toBeInstanceOf(QzoneParseError)
-        } finally {
-            await client.close()
-        }
-    })
-
-    it('rejects cross-batch comments and unbatched video replies before writing', async () => {
-        const { client, listed, fake } = await setup(
-            [album(), album('batch-b'), album('', true)],
-            [commentPage()]
-        )
-        try {
-            const first = await client.listComments({ post: listed.items[0]! })
-            for (const post of listed.items.slice(1)) {
-                await expect(
-                    client.reply({
-                        post,
-                        comment: first.items[0]!,
-                        content: '回复'
-                    })
-                ).rejects.toBeInstanceOf(QzoneValidationError)
-            }
-            expect(fake.calls).toHaveLength(2)
-            expect(fake.calls.filter((c) => c.method === 'POST')).toHaveLength(
-                0
-            )
-        } finally {
-            await client.close()
-        }
-    })
-
-    it('verifies a reply to a comment read through the separate album endpoint', async () => {
-        const now = Math.floor(Date.now() / 1000)
-        const root = {
-            id: 1,
-            content: '评论',
-            postTime: now,
-            poster: { id: 10003, name: '评论者' },
-            replies: [
-                {
-                    id: 2,
-                    content: '回复成功',
-                    postTime: now,
-                    poster: { id: 10001, name: '本人' }
-                }
-            ]
-        }
-        const { client, listed, fake } = await setup(
-            [album()],
-            [
-                commentPage(),
-                commentPage(),
-                jsonResponse({ code: 0 }),
-                detail(),
-                jsonResponse({
-                    code: 0,
-                    data: { total: 1, cmt_reply_total: 2, comments: [root] }
-                })
-            ]
-        )
-        try {
-            const post = listed.items[0]!
-            const page = await client.listComments({ post })
-            const result = await client.reply({
-                post,
-                comment: page.items[0]!,
-                content: '回复成功'
-            })
-            expect(result.outcome).toBe('verified')
-            const writes = fake.calls.filter((c) => c.method === 'POST')
-            expect(writes).toHaveLength(1)
-            expect(new URL(writes[0]!.url).pathname).toMatch(
-                /cgi_add_icreply_v2$/u
-            )
-        } finally {
-            await client.close()
-        }
-    })
-
-    it('preserves the batch when detail omits its locating fields', async () => {
-        const { client, listed, fake } = await setup([album()], [detail('')])
-        try {
-            await client.getPost({ post: listed.items[0]! })
-            const request = new URL(fake.calls[1]!.url)
-            expect(request.searchParams.get('subid')).toBe('batch-a')
-        } finally {
-            await client.close()
-        }
-    })
-
-    it.each([true, false])(
-        'checks the material when detail omits the batch (matches=%s)',
-        async (matches) => {
-            const video = album('', true)
-            video.operation.busi_param[1] = matches
-                ? 'photo-batch-a'
-                : 'photo-batch-b'
-            const { client, listed, fake } = await setup(
-                [album('batch-a', true)],
-                [jsonResponse({ code: 0, data: video })]
-            )
-            try {
-                const post = listed.items[0]!
-                const read = client.getPost({ post })
-                if (matches)
-                    await expect(read).resolves.toMatchObject({ key: post.key })
-                else await expect(read).rejects.toBeInstanceOf(QzoneParseError)
-                expect(
-                    new URL(fake.calls[1]!.url).searchParams.get('subid')
-                ).toBe('batch-a')
-            } finally {
-                await client.close()
-            }
-        }
-    )
-
-    it.each([
-        ['batch-a', 'verified'],
-        ['batch-b', 'accepted']
-    ])(
-        'matches the exact batch when verifying likes (%s)',
-        async (batchId, outcome) => {
-            const sibling = { ...album(batchId), like: { isliked: 1 } }
-            const { client, listed, fake } = await setup(
-                [album()],
-                [
-                    detail(),
-                    jsonResponse({ ret: 0 }),
-                    detail(),
-                    detail(),
-                    detail(),
-                    textResponse('', {
-                        status: 302,
-                        headers: { location: 'https://user.qzone.qq.com/10001' }
-                    }),
-                    jsonResponse([sibling])
-                ]
-            )
-            try {
-                const result = await client.like({ post: listed.items[0]! })
-                expect(result.outcome).toBe(outcome)
-                expect(
-                    fake.calls.filter((c) => c.method === 'POST')
-                ).toHaveLength(1)
-                expect(new URL(fake.calls.at(-1)!.url).pathname).toContain(
-                    'feeds'
-                )
-            } finally {
-                await client.close()
-            }
-        }
-    )
-
-    it('rejects a saved key paired with another cached batch locator before writing', async () => {
-        const { client, listed, fake } = await setup(
-            [album(), album('batch-b')],
-            []
-        )
-        try {
-            const [a, b] = listed.items
-            const post = { ...a!, locator: b!.locator }
-            await expect(
-                client.comment({ post, content: '评论' })
-            ).rejects.toBeInstanceOf(QzoneValidationError)
-            expect(fake.calls).toHaveLength(1)
-        } finally {
-            await client.close()
-        }
-    })
-
-    it('keeps two batches of the same album separate in cache and pagination', async () => {
-        const { client, listed, fake } = await setup(
-            [album(), album('batch-b')],
-            [commentPage(), commentPage(), commentPage()]
-        )
-        try {
-            expect(listed.items).toHaveLength(2)
-            await client.listComments({ post: listed.items[0]! })
-            await client.listComments({ post: listed.items[1]! })
-            await client.listComments({ post: listed.items[0]! })
-            expect(
-                [1, 2, 3].map((i) =>
-                    new URL(fake.calls[i]!.url).searchParams.get('batchId')
-                )
-            ).toEqual(['batch-a', 'batch-b', 'batch-a'])
-            await expect(
-                client.getPost({ post: { id: 'album', authorId: '10002' } })
-            ).rejects.toBeInstanceOf(QzoneValidationError)
-            expect(fake.calls).toHaveLength(4)
-        } finally {
-            await client.close()
-        }
-    })
-
-    it('rejects comment pagination without an album comment target', async () => {
-        const { client, listed, fake } = await setup(
-            [album('')],
-            [jsonResponse({ code: 0, data: album('') })]
-        )
-        try {
-            await expect(
-                client.listComments({ post: listed.items[0]! })
-            ).rejects.toBeInstanceOf(QzoneValidationError)
-            expect(fake.calls).toHaveLength(1)
-        } finally {
-            await client.close()
-        }
+it('keeps the cursor after cancellation and reports a subsequent auth error', async () => {
+    const { client, post, calls } = await setup([
+        page([root()], 2),
+        jsonResponse({ code: -3000 })
+    ])
+    const { nextCursor } = await client.listComments({ post, limit: 1 })
+    const next = { post, limit: 1, cursor: nextCursor! }
+    await expect(
+        client.listComments({ ...next, signal: AbortSignal.abort() })
+    ).rejects.toBeInstanceOf(QzoneCancelledError)
+    expect(calls).toHaveLength(2)
+    await expect(client.listComments(next)).rejects.toMatchObject({
+        code: 'QZONE_AUTH',
+        context: { endpoint: 'post.comments.album', serviceCode: -3000 }
     })
 })

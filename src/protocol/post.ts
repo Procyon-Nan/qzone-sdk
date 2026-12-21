@@ -2,8 +2,9 @@ import type { QzoneId } from '../types.js'
 import { QzoneParseError } from '../errors.js'
 import { parseCommentSnapshot } from './comment.js'
 import { extractCreatedAt } from './time.js'
-import type { ProtocolPost } from './types.js'
-import { parseMedia, type MediaTarget } from './media.js'
+import type { ProtocolPost, ProtocolPostAction } from './types.js'
+import { parseMedia } from './media.js'
+import { normalizeUrl } from './media-url.js'
 import { parseShareCard } from './share.js'
 import {
     asRecord,
@@ -19,8 +20,7 @@ import {
     extractMarkupAttribute,
     extractNickname,
     extractPostId,
-    resolvePostAuthor,
-    normalizeUrl
+    resolvePostAuthor
 } from './post-fields.js'
 
 const DETAIL_CONTAINER_KEYS = [
@@ -38,218 +38,201 @@ const DETAIL_CONTAINER_KEYS = [
     'shuoshuo'
 ] as const
 
+export function mergeProtocolPost(
+    list: ProtocolPost,
+    detail: ProtocolRecord
+): ProtocolPost {
+    return parseProtocolPost(detail, list.authorId, 'detail', list)
+}
+
 export function parseProtocolPost(
-    value: unknown,
+    raw: ProtocolRecord,
     defaultAuthorId: QzoneId = '',
     source: 'feed' | 'detail' = 'feed',
-    mediaTarget?: MediaTarget
+    list?: ProtocolPost
 ): ProtocolPost {
-    const raw = asRecord(value) ?? {}
     const common =
         firstRecord(raw, ['common', 'comm', 'cell_comm', 'cellComm']) ?? {}
     const author = resolvePostAuthor(raw)
-    const like = firstRecord(raw, ['like']) ?? {}
-    const comment = firstRecord(raw, ['comment']) ?? {}
-    const operation = firstRecord(raw, ['operation', 'cell_operation']) ?? {}
     const authorId = author.id || defaultAuthorId
     const id = extractPostId(raw)
+    const previous = list?.action
     const appId =
         toInteger(common.appid) ||
-        toInteger(raw.appid) ||
+        toInteger(Object.hasOwn(raw, 'appid') ? raw.appid : previous?.appId) ||
         toInteger(extractMarkupAttribute(raw, 'data-appid')) ||
         311
-    const createdAt = extractCreatedAt(raw)
+    const operation = firstRecord(raw, ['operation', 'cell_operation']) ?? {}
+    const parameters = asRecord(operation.busi_param) ?? {}
+    const businessParameters =
+        previous?.appId === 4
+            ? { ...previous.businessParameters, ...parameters }
+            : previous && !Object.hasOwn(operation, 'busi_param')
+              ? previous.businessParameters
+              : { ...parameters }
+    const album = resolveAlbum(raw, source, appId, parameters, previous)
+    const like = asRecord(raw.like) ?? {}
+    const likeValue = (
+        fields: string[],
+        aliases: string[],
+        attribute: string,
+        fallback: unknown
+    ) => {
+        const value = firstValue(like, fields) ?? firstValue(raw, aliases)
+        if (value !== undefined) return value
+        const markup = extractMarkupAttribute(raw, attribute)
+        if (
+            markup ||
+            fields.some((key) => Object.hasOwn(like, key)) ||
+            aliases.some((key) => Object.hasOwn(raw, key))
+        )
+            return markup
+        return fallback
+    }
+    const likeKey = (keys: string[], fallback?: string) => {
+        if (
+            fallback !== undefined &&
+            !keys.some(
+                (key) => Object.hasOwn(raw, key) || Object.hasOwn(common, key)
+            )
+        )
+            return fallback
+        return (
+            toText(firstValue(raw, keys)).trim() ||
+            toText(firstValue(common, keys)).trim() ||
+            computeLikeKey(appId, authorId, id)
+        )
+    }
+
+    const authorAvatarUrl =
+        normalizeUrl(
+            firstValue(author.user, [
+                'avatar',
+                'avatarUrl',
+                'figureurl',
+                'logimg'
+            ]) ?? author.fields.logimg
+        ) || list?.authorAvatarUrl
     const share = appId === 202 ? parseShareCard(raw) : undefined
-    const commentSnapshot = parseCommentSnapshot(raw)
-    const comments = commentSnapshot.items
-    const commentCount = Math.max(
-        toInteger(firstValue(comment, ['num', 'commentcount'])),
-        toInteger(firstValue(raw, ['cmtnum', 'commentnum'])),
-        commentSnapshot.reportedCount ?? 0,
-        commentSnapshot.rootCount
-    )
-    const markupLikeCount = extractMarkupAttribute(raw, 'data-likecnt')
-    const markupLiked = extractMarkupAttribute(raw, 'data-islike')
-    const structuredLikeCount = firstValue(like, ['num', 'likeNum', 'count'])
-    const rawLikeCount = firstValue(raw, ['likeNum', 'likenum', 'like_num'])
-    const fallbackKey = computeLikeKey(appId, authorId, id)
-    const businessParameters = asRecord(operation.busi_param) ?? {}
-    const batchId = appId === 4 ? uploadBatchId(raw) : undefined
-    const target = appId === 4 ? albumComments(raw, source, batchId) : undefined
-    const authorAvatarUrl = normalizeUrl(
-        firstValue(author.user, [
-            'avatar',
-            'avatarUrl',
-            'figureurl',
-            'logimg'
-        ]) ?? author.fields.logimg
-    )
+    const media = parseMedia(raw, {
+        postId: list?.id ?? id,
+        authorId: list?.authorId ?? authorId
+    })
+    const snapshot = parseCommentSnapshot(raw)
+    // 相册动态的评论由独立接口核对。
+    const commentsComplete =
+        source === 'detail' && appId !== 4 && snapshot.complete
     return Object.freeze({
-        id,
-        authorId,
-        authorNickname: extractNickname(author.fields, author.user, authorId),
+        id: list?.id ?? id,
+        authorId: list?.authorId ?? authorId,
+        authorNickname:
+            extractNickname(author.fields, author.user, authorId) ||
+            list?.authorNickname ||
+            '',
         ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
-        content: extractContent(raw, appId),
-        ...(share ? { share } : {}),
-        createdAt,
+        content: extractContent(raw, appId) || list?.content || '',
+        ...(share || list?.share
+            ? { share: Object.freeze({ ...list?.share, ...share }) }
+            : {}),
+        createdAt: extractCreatedAt(raw) ?? list?.createdAt ?? null,
         likeCount: toInteger(
-            structuredLikeCount ?? rawLikeCount ?? markupLikeCount
+            likeValue(
+                ['num', 'likeNum', 'count'],
+                ['likeNum', 'likenum', 'like_num'],
+                'data-likecnt',
+                list?.likeCount
+            )
         ),
-        commentCount,
         liked: toBoolean(
-            firstValue(like, ['isliked', 'ismylike', 'isLike', 'islike']) ??
-                firstValue(raw, ['isliked', 'liked']) ??
-                markupLiked
+            likeValue(
+                ['isliked', 'ismylike', 'isLike', 'islike'],
+                ['isliked', 'liked'],
+                'data-islike',
+                list?.liked
+            )
         ),
-        media: parseMedia(raw, mediaTarget ?? { postId: id, authorId }),
-        comments,
-        // 相册动态的评论由独立接口核对。
-        commentsComplete:
-            source === 'detail' && appId !== 4 && commentSnapshot.complete,
-        commentSnapshotPresent: commentSnapshot.present,
+        media: list && !media.length ? list.media : media,
+        commentCount: Math.max(
+            snapshot.rootCount,
+            snapshot.reportedCount ?? 0,
+            commentsComplete ? 0 : (list?.commentCount ?? 0)
+        ),
+        comments:
+            list && !commentsComplete && !snapshot.items.length
+                ? list.comments
+                : snapshot.items,
+        commentsComplete,
         action: Object.freeze({
             appId,
-            batchId,
-            ...(target ? { albumComments: target } : {}),
-            currentLikeKey:
-                toText(firstValue(raw, ['curkey', 'curlikekey'])).trim() ||
-                toText(firstValue(common, ['curkey', 'curlikekey'])).trim() ||
-                fallbackKey,
-            unlikeKey:
-                toText(firstValue(raw, ['unikey', 'unlikekey'])).trim() ||
-                toText(firstValue(common, ['unikey', 'unlikekey'])).trim() ||
-                fallbackKey,
-            topicId:
-                appId === 311
-                    ? `${authorId}_${id}__1`
-                    : `${authorId}_${createdAt ? Date.parse(createdAt) / 1_000 : ''}`,
-            businessParameters: Object.freeze({ ...businessParameters })
+            ...album,
+            currentLikeKey: likeKey(
+                ['curkey', 'curlikekey'],
+                previous?.currentLikeKey
+            ),
+            unlikeKey: likeKey(['unikey', 'unlikekey'], previous?.unlikeKey),
+            businessParameters: Object.freeze(businessParameters)
         })
     })
 }
 
-export function mergeProtocolPost(
-    listPost: ProtocolPost,
-    detail: unknown
-): ProtocolPost {
-    const raw = asRecord(detail) ?? {}
-    const detailPost = parseProtocolPost(
-        { appid: listPost.action.appId, ...raw },
-        listPost.authorId,
-        'detail',
-        { postId: listPost.id, authorId: listPost.authorId }
-    )
-    const listTarget = listPost.action.albumComments
-    // 已知评论目标时，仍须核对未返回 subid 的详情中提供的素材定位。
-    const reportedBatch = detailPost.action.batchId
-    const batchId = listPost.action.batchId ?? reportedBatch
-    const detailTarget =
-        !listTarget && batchId && !reportedBatch
-            ? albumComments(raw, 'detail', batchId)
-            : detailPost.action.albumComments
+function resolveAlbum(
+    raw: ProtocolRecord,
+    source: 'feed' | 'detail',
+    appId: number,
+    parameters: ProtocolRecord,
+    previous?: ProtocolPostAction
+) {
+    if (appId !== 4 && !previous?.batchId && !previous?.albumComments) return {}
+    const id = firstRecord(raw, ['id', 'cell_id'])
+    const subid = toText(id?.subid).trim()
+    const reported = appId === 4 && subid && subid !== '0' ? subid : undefined
+    const batchId = previous?.batchId ?? reported
+    const target = previous?.albumComments
     if (
-        reportedBatch &&
-        (listTarget?.kind === 'video' ||
-            (listPost.action.batchId &&
-                listPost.action.batchId !== reportedBatch))
+        reported &&
+        (target?.kind === 'video' ||
+            (previous?.batchId && previous.batchId !== reported))
     ) {
         throw new QzoneParseError('相册详情返回的上传批次与动态不一致', {
             context: { operation: 'post.detail', endpoint: 'post.detail.h5' }
         })
     }
+
+    // 已知评论目标时，仍须核对未返回 subid 的详情中提供的素材定位。
+    const detail =
+        appId === 4 || (!target && batchId)
+            ? albumComments(
+                  raw,
+                  source,
+                  id,
+                  parameters,
+                  target ? reported : batchId
+              )
+            : undefined
     if (
-        listTarget &&
-        detailTarget &&
-        (listTarget.albumId !== detailTarget.albumId ||
-            (detailTarget.kind === 'video' &&
-                listTarget.photoId !== detailTarget.photoId))
+        target &&
+        detail &&
+        (target.albumId !== detail.albumId ||
+            (detail.kind === 'video' && target.photoId !== detail.photoId))
     ) {
         throw new QzoneParseError('相册详情返回的评论目标与动态不一致', {
             context: { operation: 'post.detail', endpoint: 'post.detail.h5' }
         })
     }
-    const common = firstRecord(raw, ['common', 'comm', 'cell_comm', 'cellComm'])
-    const operation = firstRecord(raw, ['operation', 'cell_operation'])
-    const hasAppId = hasAnyKey(raw, ['appid']) || hasAnyKey(common, ['appid'])
-    const target = listTarget ?? detailTarget
-    const action = Object.freeze({
+    const albumCommentsTarget = target ?? detail
+    return {
         batchId,
-        ...(target ? { albumComments: target } : {}),
-        appId: hasAppId ? detailPost.action.appId : listPost.action.appId,
-        currentLikeKey:
-            hasAnyKey(raw, ['curkey', 'curlikekey']) ||
-            hasAnyKey(common, ['curkey', 'curlikekey'])
-                ? detailPost.action.currentLikeKey
-                : listPost.action.currentLikeKey,
-        unlikeKey:
-            hasAnyKey(raw, ['unikey', 'unlikekey']) ||
-            hasAnyKey(common, ['unikey', 'unlikekey'])
-                ? detailPost.action.unlikeKey
-                : listPost.action.unlikeKey,
-        topicId:
-            hasAppId || detailPost.createdAt !== null
-                ? detailPost.action.topicId
-                : listPost.action.topicId,
-        businessParameters:
-            listPost.action.appId === 4
-                ? Object.freeze({
-                      ...listPost.action.businessParameters,
-                      ...detailPost.action.businessParameters
-                  })
-                : hasAnyKey(operation, ['busi_param'])
-                  ? detailPost.action.businessParameters
-                  : listPost.action.businessParameters
-    })
-    const useDetailComments =
-        detailPost.commentsComplete ||
-        (detailPost.commentSnapshotPresent && detailPost.comments.length > 0)
-    return Object.freeze({
-        ...listPost,
-        authorNickname: detailPost.authorNickname || listPost.authorNickname,
-        ...(detailPost.authorAvatarUrl || listPost.authorAvatarUrl
-            ? {
-                  authorAvatarUrl:
-                      detailPost.authorAvatarUrl ?? listPost.authorAvatarUrl
-              }
-            : {}),
-        content: detailPost.content || listPost.content,
-        ...(listPost.share || detailPost.share
-            ? {
-                  share: Object.freeze({
-                      ...listPost.share,
-                      ...detailPost.share
-                  })
-              }
-            : {}),
-        createdAt: detailPost.createdAt ?? listPost.createdAt,
-        likeCount: hasLikeCount(raw)
-            ? detailPost.likeCount
-            : listPost.likeCount,
-        commentCount: detailPost.commentsComplete
-            ? detailPost.commentCount
-            : Math.max(detailPost.commentCount, listPost.commentCount),
-        liked: hasLiked(raw) ? detailPost.liked : listPost.liked,
-        media: detailPost.media.length ? detailPost.media : listPost.media,
-        comments: useDetailComments ? detailPost.comments : listPost.comments,
-        commentsComplete: detailPost.commentsComplete,
-        commentSnapshotPresent:
-            detailPost.commentSnapshotPresent ||
-            listPost.commentSnapshotPresent,
-        action
-    })
-}
-
-function uploadBatchId(raw: ProtocolRecord) {
-    const id = toText(firstRecord(raw, ['id', 'cell_id'])?.subid).trim()
-    return id && id !== '0' ? id : undefined
+        ...(albumCommentsTarget ? { albumComments: albumCommentsTarget } : {})
+    }
 }
 
 function albumComments(
     raw: ProtocolRecord,
     source: 'feed' | 'detail',
+    id: ProtocolRecord | null,
+    parameters: ProtocolRecord,
     batchId: string | undefined
 ) {
-    const id = firstRecord(raw, ['id', 'cell_id'])
     const video = firstRecord(raw, ['video', 'cell_video'])
     if (
         !batchId &&
@@ -263,16 +246,14 @@ function albumComments(
         ? photoData
         : asRecord(photoData)?.pic
     const first = Array.isArray(photos) ? asRecord(photos[0]) : undefined
-    const operation = firstRecord(raw, ['operation', 'cell_operation'])
-    const parameters = asRecord(operation?.busi_param)
     const albumId =
         toText(pic?.albumid).trim() ||
         toText(video?.albumid).trim() ||
-        toText(parameters?.['20']).trim()
+        toText(parameters['20']).trim()
     const photoId =
         toText(first?.lloc).trim() ||
         toText(video?.lloc).trim() ||
-        toText(parameters?.['1']).trim()
+        toText(parameters['1']).trim()
     if (!albumId || !photoId) return undefined
     return Object.freeze(
         batchId
@@ -285,20 +266,14 @@ export function findPostDetail(
     value: unknown,
     target: { readonly id: QzoneId; readonly authorId: QzoneId }
 ): ProtocolRecord | null {
-    const visited = new Set<object>()
-
     const visit = (node: unknown, depth: number): ProtocolRecord | null => {
         if (depth < 0 || typeof node !== 'object' || node === null) {
             return null
         }
-        if (visited.has(node)) {
-            return null
-        }
-        visited.add(node)
-
         if (Array.isArray(node)) {
-            for (const item of node.slice(0, 100)) {
-                const found = visit(item, depth - 1)
+            const limit = Math.min(node.length, 100)
+            for (let i = 0; i < limit; i++) {
+                const found = visit(node[i], depth - 1)
                 if (found) {
                     return found
                 }
@@ -306,17 +281,10 @@ export function findPostDetail(
             return null
         }
 
-        const record = asRecord(node)
-        if (!record) {
-            return null
-        }
-        const postId = extractPostId(record)
-        const authorId = resolvePostAuthor(record).id
-        if (
-            postId === target.id &&
-            (!authorId || authorId === target.authorId)
-        ) {
-            return record
+        const record = asRecord(node)!
+        if (extractPostId(record) === target.id) {
+            const { id } = resolvePostAuthor(record)
+            if (!id || id === target.authorId) return record
         }
         for (const key of DETAIL_CONTAINER_KEYS) {
             const found = visit(record[key], depth - 1)
@@ -340,12 +308,15 @@ export function findPostDetail(
         }
         candidate = nested
     }
-    return candidate &&
-        !extractPostId(candidate) &&
-        looksLikePostDetail(candidate) &&
-        !DETAIL_CONTAINER_KEYS.some((key) => Object.hasOwn(candidate, key))
-        ? candidate
-        : null
+    if (
+        !candidate ||
+        extractPostId(candidate) ||
+        !looksLikePostDetail(candidate) ||
+        DETAIL_CONTAINER_KEYS.some((key) => Object.hasOwn(candidate, key))
+    )
+        return null
+    const author = resolvePostAuthor(candidate).id
+    return !author || author === target.authorId ? candidate : null
 }
 
 function computeLikeKey(appId: number, authorId: string, id: string): string {
@@ -355,31 +326,6 @@ function computeLikeKey(appId: number, authorId: string, id: string): string {
     return appId === 311
         ? `http://user.qzone.qq.com/${authorId}/mood/${id}`
         : `http://user.qzone.qq.com/${authorId}/app/${appId}/${id}`
-}
-
-function hasLikeCount(raw: ProtocolRecord): boolean {
-    const like = firstRecord(raw, ['like'])
-    return (
-        hasAnyKey(like, ['num', 'likeNum', 'count']) ||
-        hasAnyKey(raw, ['likeNum', 'likenum', 'like_num']) ||
-        extractMarkupAttribute(raw, 'data-likecnt') !== ''
-    )
-}
-
-function hasLiked(raw: ProtocolRecord): boolean {
-    const like = firstRecord(raw, ['like'])
-    return (
-        hasAnyKey(like, ['isliked', 'ismylike', 'isLike', 'islike']) ||
-        hasAnyKey(raw, ['isliked', 'liked']) ||
-        extractMarkupAttribute(raw, 'data-islike') !== ''
-    )
-}
-
-function hasAnyKey(
-    record: ProtocolRecord | null,
-    keys: readonly string[]
-): boolean {
-    return record !== null && keys.some((key) => Object.hasOwn(record, key))
 }
 
 function looksLikePostDetail(record: ProtocolRecord): boolean {

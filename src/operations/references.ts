@@ -1,5 +1,5 @@
 import { QzoneRequestError } from '../errors.js'
-import type { ProtocolPost } from '../protocol/types.js'
+import { postIdentity, type ProtocolPost } from '../protocol/types.js'
 import type { SessionState } from '../session/session.js'
 import type { PostTarget } from '../types.js'
 import type { FeedOperations } from './feed.js'
@@ -34,18 +34,12 @@ export async function resolveMutationPost(
                       signal
                   }
         )
-        if (
-            !page.items.some(
-                (item) => item.id === post.id && item.authorId === post.authorId
-            )
-        ) {
-            throw detailError
-        }
         const resolved = context.posts.getCachedPost(post)
-        if (!resolved) {
-            throw detailError
+        if (resolved) {
+            const key = postIdentity(resolved)
+            if (page.items.some((item) => item.key === key)) return resolved
         }
-        return resolved
+        throw detailError
     }
 }
 

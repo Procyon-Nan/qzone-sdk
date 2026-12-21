@@ -365,7 +365,6 @@ export class QzoneReadApi {
             },
             signal
         })
-        assertPayloadSuccess(payload, endpoint.id)
         return parseAlbumCommentPage(payload)
     }
 

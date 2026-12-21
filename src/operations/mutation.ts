@@ -199,7 +199,6 @@ export class MutationOperations {
 
         const reference = toPostReference(target)
         const deleted = await verifyDeleted(this.#posts, reference)
-        if (deleted) this.#posts.deleteCachedPost(target)
         return postMutationResult(
             deleted ? 'verified' : fallback,
             receipt?.message,

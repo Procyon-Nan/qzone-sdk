@@ -1,172 +1,113 @@
 import { QzoneValidationError } from '../errors.js'
-import {
-    FeedCursorStore,
-    type FeedCursorContext,
-    type FeedCursorPosition
-} from '../internal/cursor.js'
+import { CursorStore } from '../internal/cursor.js'
 import type { ProtocolFeedPage, ProtocolPost } from '../protocol/types.js'
 import { postIdentity, toPublicPost } from '../protocol/types.js'
 import type { SessionState } from '../session/session.js'
+import { throwIfAborted } from '../transport/abort.js'
 import type { FeedPage, FeedScope, ListFeedsOptions } from '../types.js'
+import { normalizeAccountId } from './post.js'
 import { PostCache } from './post-cache.js'
-import { QzoneReadApi, shouldFallbackRead } from './read.js'
+import {
+    QzoneReadApi,
+    shouldFallbackRead,
+    type LegacyPagePosition
+} from './read.js'
 
 const DEFAULT_FEED_LIMIT = 10
 const MAX_FEED_LIMIT = 20
 const MAX_PAGE_ROUNDS = 6
 
-type FeedSource =
-    'modern-active' | 'modern-profile' | 'legacy-feeds' | 'legacy-recent'
+type FeedSource = 'feed.index' | 'feed.profile' | 'feed.legacy' | 'feed.recent'
 
-export interface BackendPosition {
+export interface BackendPosition extends LegacyPagePosition {
     readonly source: FeedSource
     readonly backendCursor: string
-    readonly page: number
-    readonly beginTime: number
-    readonly pageSize: number
 }
 
 interface FeedState {
-    readonly position: BackendPosition
-    readonly hasBackendMore: boolean
+    readonly position: BackendPosition | null
     readonly pending: readonly ProtocolPost[]
     readonly seenItems: ReadonlySet<string>
-    readonly visitedPages: ReadonlySet<string>
-}
-
-interface FeedRequestContext extends FeedCursorContext {
-    readonly signal?: AbortSignal
-}
-
-interface FetchedPage {
-    readonly page: ProtocolFeedPage
-    readonly position: BackendPosition
+    readonly visitedCursors: ReadonlySet<string>
 }
 
 export class FeedOperations {
-    readonly #session: SessionState
-    readonly #read: QzoneReadApi
-    readonly #cache: PostCache
-    readonly #cursors = new FeedCursorStore<FeedState>()
+    readonly #cursors = new CursorStore<FeedState>()
 
-    constructor(session: SessionState, read: QzoneReadApi, cache: PostCache) {
-        this.#session = session
-        this.#read = read
-        this.#cache = cache
-    }
+    constructor(
+        private readonly session: SessionState,
+        private readonly read: QzoneReadApi,
+        private readonly cache: PostCache
+    ) {}
 
     async listFeeds(options: ListFeedsOptions): Promise<FeedPage> {
         const limit = normalizeLimit(options.limit)
-        const context = this.#feedContext(options)
-        const cursorContext = toCursorContext(context)
-        const state = options.cursor
-            ? this.#cursors.read(options.cursor, cursorContext)
-            : initialFeedState(options.scope, limit)
-        const collected: ProtocolPost[] = []
-        const pending = [...state.pending]
-        const seenItems = new Set(state.seenItems)
-        const visitedPages = new Set(state.visitedPages)
-        let position = state.position
-        let hasBackendMore = state.hasBackendMore
-
-        while (pending.length > 0 && collected.length < limit) {
-            const post = pending.shift()
-            if (post) {
-                collected.push(post)
-            }
-        }
+        const { scope, signal, cursor, userId } = options
+        const targetId = this.#targetId(scope, userId)
+        throwIfAborted(signal)
+        const context = `${scope}:${targetId}`
+        const state = cursor ? this.#cursors.read(cursor, context) : undefined
+        const items = state ? [...state.pending] : []
+        const seenItems = new Set(state?.seenItems)
+        const visitedCursors = new Set(state?.visitedCursors)
+        let position = state ? state.position : initialPosition(scope, limit)
 
         for (
             let round = 0;
-            collected.length < limit &&
-            hasBackendMore &&
-            round < MAX_PAGE_ROUNDS;
-            round += 1
+            position && items.length < limit && round < MAX_PAGE_ROUNDS;
+            round++
         ) {
-            const requestedPageKey = pageKey(position)
-            if (visitedPages.has(requestedPageKey)) {
-                hasBackendMore = false
-                break
-            }
-
-            const fetched = await this.#fetchPage(position, context)
-            position = fetched.position
-            this.#cache.setPage(fetched.page)
-            const actualPageKey = pageKey(position)
-            if (
-                actualPageKey !== requestedPageKey &&
-                visitedPages.has(actualPageKey)
-            ) {
-                hasBackendMore = false
-                break
-            }
-            visitedPages.add(requestedPageKey)
-            visitedPages.add(actualPageKey)
-
-            const unique = fetched.page.items.filter((post) => {
+            const page = await this.#fetchPage(
+                position,
+                scope,
+                targetId,
+                signal
+            )
+            const before = items.length
+            for (const post of page.items) {
                 const identity = postIdentity(post)
-                if (seenItems.has(identity)) {
-                    return false
-                }
+                if (seenItems.has(identity)) continue
                 seenItems.add(identity)
-                return true
-            })
-            const nextPosition = nextBackendPosition(position, fetched.page)
-            hasBackendMore = nextPosition !== null
-            if (nextPosition) {
-                if (visitedPages.has(pageKey(nextPosition))) {
-                    hasBackendMore = false
-                } else {
-                    position = nextPosition
-                }
+                items.push(post)
             }
-
-            const available = limit - collected.length
-            collected.push(...unique.slice(0, available))
-            pending.push(...unique.slice(available))
-            if (fetched.page.items.length > 0 && unique.length === 0) {
-                hasBackendMore = false
+            position = page.nextCursor
+            if (page.items.length && before === items.length) position = null
+            if (position?.backendCursor) {
+                if (visitedCursors.has(position.backendCursor)) position = null
+                else visitedCursors.add(position.backendCursor)
             }
-            if (position.source === 'legacy-recent') {
-                break
-            }
+            if (position?.source === 'feed.recent') break
         }
 
-        const continuation: FeedState = {
-            position,
-            hasBackendMore,
-            pending: Object.freeze(pending),
-            seenItems,
-            visitedPages
-        }
-        const nextCursor =
-            pending.length > 0 || hasBackendMore
-                ? this.#cursors.create(
-                      cursorContext,
-                      toCursorPosition(position),
-                      continuation
-                  )
-                : null
+        const pending = items.splice(limit)
         return Object.freeze({
-            items: Object.freeze(collected.map(toPublicPost)),
-            nextCursor
+            items: Object.freeze(items.map(toPublicPost)),
+            nextCursor:
+                pending.length || position
+                    ? this.#cursors.create(context, {
+                          position,
+                          pending,
+                          seenItems,
+                          visitedCursors
+                      })
+                    : null
         })
     }
 
-    /** 监听按后端自然页回看，遇到已处理的动态就能停下，无需为凑满 limit 多读一页。 */
+    /** 监听按后端自然页回看，遇到已处理的动态即可停止。 */
     async friendPage(
         position: BackendPosition | undefined,
         signal: AbortSignal
     ) {
-        const fetched = await this.#fetchPage(
-            position ??
-                initialFeedState('friends', DEFAULT_FEED_LIMIT).position,
-            this.#feedContext({ scope: 'friends', signal })
+        const page = await this.#fetchPage(
+            position ?? initialPosition('friends', DEFAULT_FEED_LIMIT),
+            'friends',
+            this.#targetId('friends'),
+            signal
         )
-        this.#cache.setPage(fetched.page)
         return {
-            items: fetched.page.items.map(toPublicPost),
-            nextCursor: nextBackendPosition(fetched.position, fetched.page)
+            items: page.items.map(toPublicPost),
+            nextCursor: page.nextCursor
         }
     }
 
@@ -174,186 +115,109 @@ export class FeedOperations {
         this.#cursors.clear()
     }
 
-    #feedContext(options: ListFeedsOptions): FeedRequestContext {
-        const accountId = this.#session.accountId
-        if (!accountId) {
-            throw new QzoneValidationError('当前 Session 缺少账号')
-        }
-        if (!['self', 'profile', 'friends'].includes(options.scope)) {
+    #targetId(scope: FeedScope, userId?: string): string {
+        const accountId = this.session.accountId
+        if (!accountId) throw new QzoneValidationError('当前 Session 缺少账号')
+        if (!['self', 'profile', 'friends'].includes(scope))
             throw new QzoneValidationError('动态列表 scope 无效')
-        }
-        if (options.scope === 'profile') {
-            return {
-                accountId,
-                scope: options.scope,
-                targetId: normalizeAccountId(options.userId, '目标账号'),
-                signal: options.signal
-            }
-        }
-        if ((options as { readonly userId?: unknown }).userId !== undefined) {
-            throw new QzoneValidationError(
-                `${options.scope} scope 不能提供 userId`
-            )
-        }
-        return {
-            accountId,
-            scope: options.scope,
-            targetId: accountId,
-            signal: options.signal
-        }
+        if (scope !== 'profile' && userId !== undefined)
+            throw new QzoneValidationError(`${scope} scope 不能提供 userId`)
+        return scope === 'profile'
+            ? normalizeAccountId(userId, '目标账号')
+            : accountId
     }
 
     async #fetchPage(
         position: BackendPosition,
-        context: FeedRequestContext
-    ): Promise<FetchedPage> {
-        if (
-            position.backendCursor ||
-            position.page > 1 ||
-            position.beginTime > 0
-        ) {
-            return {
-                page: await this.#fetchPosition(position, context),
-                position
-            }
+        scope: FeedScope,
+        targetId: string,
+        signal?: AbortSignal
+    ): Promise<{
+        items: readonly ProtocolPost[]
+        nextCursor: BackendPosition | null
+    }> {
+        const { source, backendCursor } = position
+        // 只有首屏可以切换数据源，后续位置只对原接口有效。
+        const fallback =
+            !backendCursor && position.page === 1
+                ? fallbackSource(source, scope)
+                : undefined
+        const options = {
+            signal,
+            fallback: fallback ? (true as const) : undefined
         }
-
-        const fallbackEndpoint =
-            context.scope === 'friends' ? 'feed.recent' : 'feed.legacy'
+        let page: ProtocolFeedPage
         try {
-            return {
-                page: await this.#fetchPosition(position, context, {
-                    fallback: true
-                }),
-                position
+            switch (source) {
+                case 'feed.index':
+                    page = backendCursor
+                        ? await this.read.active(
+                              targetId,
+                              backendCursor,
+                              signal
+                          )
+                        : await this.read.index(targetId, options)
+                    break
+                case 'feed.profile':
+                    page = backendCursor
+                        ? await this.read.profileMore(
+                              targetId,
+                              backendCursor,
+                              signal
+                          )
+                        : await this.read.profile(targetId, options)
+                    break
+                case 'feed.legacy':
+                    page = await this.read.legacyFeeds(
+                        targetId,
+                        position,
+                        options
+                    )
+                    break
+                case 'feed.recent':
+                    page = await this.read.recentFeeds(
+                        targetId,
+                        position,
+                        signal
+                    )
+                    break
             }
         } catch (error) {
-            if (!shouldFallbackRead(error)) {
-                throw error
-            }
-            this.#read.logReadFallback(
-                endpointId(position.source),
-                fallbackEndpoint,
-                error
+            if (!fallback || !shouldFallbackRead(error)) throw error
+            this.read.logReadFallback(source, fallback, error)
+            return this.#fetchPage(
+                { ...position, source: fallback },
+                scope,
+                targetId,
+                signal
             )
-            return this.#fetchInitialFallback(context, position.pageSize)
         }
-    }
-
-    async #fetchInitialFallback(
-        context: FeedRequestContext,
-        pageSize: number
-    ): Promise<FetchedPage> {
-        if (context.scope === 'friends') {
-            const position = legacyPosition('legacy-recent', pageSize)
-            return {
-                page: await this.#fetchPosition(position, context),
-                position
-            }
-        }
-
-        const position = legacyPosition('legacy-feeds', pageSize)
-        try {
-            return {
-                page: await this.#fetchPosition(position, context, {
-                    ...(context.scope === 'self' ? { fallback: true } : {})
-                }),
-                position
-            }
-        } catch (error) {
-            if (context.scope !== 'self' || !shouldFallbackRead(error)) {
-                throw error
-            }
-            this.#read.logReadFallback(
-                endpointId(position.source),
-                'feed.recent',
-                error
-            )
-            const recent = legacyPosition('legacy-recent', pageSize)
-            return {
-                page: await this.#fetchPosition(recent, context),
-                position: recent
-            }
-        }
-    }
-
-    #fetchPosition(
-        position: BackendPosition,
-        context: FeedRequestContext,
-        options: { readonly fallback?: true } = {}
-    ): Promise<ProtocolFeedPage> {
-        switch (position.source) {
-            case 'modern-active':
-                return position.backendCursor
-                    ? this.#read.active(
-                          context.accountId,
-                          position.backendCursor,
-                          context.signal
-                      )
-                    : this.#read.index(context.accountId, {
-                          signal: context.signal,
-                          fallback: options.fallback
-                      })
-            case 'modern-profile':
-                return position.backendCursor
-                    ? this.#read.profileMore(
-                          context.targetId,
-                          position.backendCursor,
-                          context.signal
-                      )
-                    : this.#read.profile(context.targetId, {
-                          signal: context.signal,
-                          fallback: options.fallback
-                      })
-            case 'legacy-feeds':
-                return this.#read.legacyFeeds(context.targetId, position, {
-                    signal: context.signal,
-                    fallback: options.fallback
-                })
-            case 'legacy-recent':
-                return this.#read.recentFeeds(
-                    context.accountId,
-                    position,
-                    context.signal
-                )
+        this.cache.setPage(page)
+        return {
+            items: page.items,
+            nextCursor: nextBackendPosition(position, page)
         }
     }
 }
 
-function endpointId(source: FeedSource): string {
-    switch (source) {
-        case 'modern-active':
-            return 'feed.index'
-        case 'modern-profile':
-            return 'feed.profile'
-        case 'legacy-feeds':
-            return 'feed.legacy'
-        case 'legacy-recent':
-            return 'feed.recent'
-    }
+function fallbackSource(
+    source: FeedSource,
+    scope: FeedScope
+): FeedSource | undefined {
+    if (source === 'feed.index')
+        return scope === 'friends' ? 'feed.recent' : 'feed.legacy'
+    if (source === 'feed.profile') return 'feed.legacy'
+    if (source === 'feed.legacy' && scope === 'self') return 'feed.recent'
 }
 
-function initialFeedState(scope: FeedScope, pageSize: number): FeedState {
+function initialPosition(scope: FeedScope, pageSize: number): BackendPosition {
     return {
-        position: {
-            source: scope === 'profile' ? 'modern-profile' : 'modern-active',
-            backendCursor: '',
-            page: 1,
-            beginTime: 0,
-            pageSize
-        },
-        hasBackendMore: true,
-        pending: [],
-        seenItems: new Set(),
-        visitedPages: new Set()
+        source: scope === 'profile' ? 'feed.profile' : 'feed.index',
+        backendCursor: '',
+        page: 1,
+        beginTime: 0,
+        pageSize
     }
-}
-
-function legacyPosition(
-    source: 'legacy-feeds' | 'legacy-recent',
-    pageSize: number
-): BackendPosition {
-    return { source, backendCursor: '', page: 1, beginTime: 0, pageSize }
 }
 
 function nextBackendPosition(
@@ -361,8 +225,8 @@ function nextBackendPosition(
     page: ProtocolFeedPage
 ): BackendPosition | null {
     if (
-        position.source === 'modern-active' ||
-        position.source === 'modern-profile'
+        position.source === 'feed.index' ||
+        position.source === 'feed.profile'
     ) {
         if (
             !page.hasMore ||
@@ -373,7 +237,7 @@ function nextBackendPosition(
         }
         return { ...position, backendCursor: page.cursor }
     }
-    if (position.source === 'legacy-feeds') {
+    if (position.source === 'feed.legacy') {
         const hasMore =
             page.items.length > 0 &&
             (page.hasMore || page.items.length >= position.pageSize)
@@ -384,7 +248,7 @@ function nextBackendPosition(
         const timestamp = post.createdAt ? Date.parse(post.createdAt) : 0
         return timestamp > 0 ? [Math.floor(timestamp / 1_000)] : []
     })
-    if (page.items.length === 0 || timestamps.length === 0) {
+    if (timestamps.length === 0) {
         return null
     }
     const beginTime = Math.min(...timestamps)
@@ -401,34 +265,4 @@ function normalizeLimit(value: number | undefined): number {
         )
     }
     return limit
-}
-
-function normalizeAccountId(value: unknown, label: string): string {
-    const normalized = typeof value === 'string' ? value.trim() : ''
-    if (!/^\d+$/u.test(normalized)) {
-        throw new QzoneValidationError(`${label}必须是十进制数字字符串`)
-    }
-    return normalized
-}
-
-function pageKey(position: BackendPosition): string {
-    return [
-        position.source,
-        position.backendCursor,
-        position.page,
-        position.beginTime,
-        position.pageSize
-    ].join('\u0000')
-}
-
-function toCursorPosition(position: BackendPosition): FeedCursorPosition {
-    return { ...position }
-}
-
-function toCursorContext(context: FeedRequestContext): FeedCursorContext {
-    return {
-        accountId: context.accountId,
-        scope: context.scope,
-        targetId: context.targetId
-    }
 }
