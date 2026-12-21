@@ -18,7 +18,14 @@ export const ATTACHMENT_SOURCE_KEYS = [
 ] as const
 
 export function normalizeRemoteUrl(value: unknown): string {
-    let source = decodeHtmlEntities(toText(value)).trim().replaceAll('\\/', '/')
+    return normalizeUrl(
+        decodeHtmlEntities(toText(value)).replaceAll('\\/', '/')
+    )
+}
+
+export function normalizeUrl(value: unknown): string {
+    let source = toText(value).trim()
+    if (!source) return ''
     if (source.startsWith('//')) {
         source = `https:${source}`
     }
@@ -32,34 +39,14 @@ export function normalizeRemoteUrl(value: unknown): string {
     }
 }
 
-export function isNonImageRecord(record: ProtocolRecord): boolean {
-    const raw = toText(firstValue(record, ['kind', 'type', 'media_type']))
-        .trim()
-        .toLowerCase()
-    const mime = toText(
-        firstValue(record, ['mime_type', 'content_type', 'mime'])
-    ).toLowerCase()
-    return (
-        [
-            'video',
-            'movie',
-            'audio',
-            'music',
-            'record',
-            'voice',
-            'file',
-            'attachment'
-        ].includes(raw) ||
-        mime.startsWith('video/') ||
-        mime.startsWith('audio/') ||
-        mime.startsWith('application/') ||
-        toBoolean(firstValue(record, ['is_video', 'isVideo']))
-    )
+export function isVideoFile(name: string): boolean {
+    return /\.(?:mp4|m4v|mov|webm|m3u8)$/iu.test(name)
 }
 
 export function mediaKind(
     record: ProtocolRecord,
-    source: string
+    name?: string,
+    mixedUrl?: string
 ): 'image' | 'video' | 'audio' | 'file' {
     const raw = toText(firstValue(record, ['kind', 'type', 'media_type']))
         .trim()
@@ -67,7 +54,6 @@ export function mediaKind(
     const mime = toText(
         firstValue(record, ['mime_type', 'content_type', 'mime'])
     ).toLowerCase()
-    const name = mediaName(record, source).toLowerCase()
     if (
         toBoolean(firstValue(record, ['is_video', 'isVideo'])) ||
         ['video', 'movie'].includes(raw) ||
@@ -81,23 +67,29 @@ export function mediaKind(
     ) {
         return 'audio'
     }
+    const file =
+        raw === 'file' ||
+        raw === 'attachment' ||
+        mime.startsWith('application/')
+    // 图片容器只按显式类型排除附件，附件容器还要判断文件名。
+    if (name === undefined) return file ? 'file' : 'image'
     if (['image', 'photo', 'picture', 'pic'].includes(raw)) {
         return 'image'
     }
-    if (/\.(?:mp4|m4v|mov|webm|m3u8)$/iu.test(name)) {
-        return 'video'
-    }
+    if (mixedUrl && !/\.\w+$/u.test(name)) name = new URL(mixedUrl).pathname
+    if (isVideoFile(name)) return 'video'
     if (/\.(?:mp3|m4a|aac|wav|ogg|flac)$/iu.test(name)) {
         return 'audio'
     }
-    if (
-        record.photourl &&
-        !isNonImageRecord(record) &&
-        !firstValue(record, ATTACHMENT_SOURCE_KEYS)
-    ) {
-        return 'image'
-    }
-    return 'file'
+    if (file) return 'file'
+    const photo =
+        record.photourl ||
+        (mixedUrl &&
+            (mime.startsWith('image/') ||
+                /\.(?:jpe?g|png|gif|bmp|webp)$/iu.test(name)))
+    return photo && !firstValue(record, ATTACHMENT_SOURCE_KEYS)
+        ? 'image'
+        : 'file'
 }
 
 export function mediaName(record: ProtocolRecord, source: string): string {
@@ -110,14 +102,7 @@ export function mediaName(record: ProtocolRecord, source: string): string {
             'title'
         ])
     ).trim()
-    if (explicit) {
-        return explicit
-    }
-    try {
-        return new URL(source).pathname.split('/').at(-1) ?? ''
-    } catch {
-        return ''
-    }
+    return explicit || new URL(source).pathname.split('/').at(-1)!
 }
 
 export function photoIdentity(record: ProtocolRecord): string {

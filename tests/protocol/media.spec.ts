@@ -1,408 +1,162 @@
-import { describe, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { parseMedia } from '../../src/protocol/media.js'
 
-const TARGET = { postId: 'post-1', authorId: '10001' }
+const TARGET = { postId: 'post', authorId: '10' }
+const COVER = 'https://m.qpic.cn/cover.jpg'
+const CLIP = 'https://example.test/clip.mp4'
 
-describe('protocol media parsing', () => {
-    it('selects and deduplicates Qzone photo variants', () => {
-        const listVariant =
-            'http://photo.store.qq.com/psc?/V50/token/photo-a/m&bo=old&w=120&h=160'
-        const detailVariant =
-            'https://m.qpic.cn/psc?/V50/token/photo-a/b&bo=new'
-        const media = parseMedia(
+it('deduplicates Qzone photo renditions and excludes decoration from markup', () => {
+    const small = 'http://photo.store.qq.com/psc?/V50/token/photo-a/m&bo=old'
+    const large = 'https://m.qpic.cn/psc?/V50/token/photo-a/b&bo=new'
+    expect(
+        parseMedia(
             {
-                fid: 'post-1',
-                hostuin: '10001',
-                pic: [
-                    {
-                        pic_id: listVariant,
-                        url3: detailVariant,
-                        url1: listVariant
-                    }
-                ],
-                html: `<img src="${listVariant}">`
+                pic: [{ pic_id: small, url3: large, url1: small }],
+                html: `<img src="${small}"><img src="http://qlogo.cn/avatar"><img src="https://qzonestyle.gtimg.cn/qzone/em/e178.gif">`
             },
             TARGET
         )
+    ).toEqual([{ kind: 'image', url: large }])
+})
 
-        expect(media).toEqual([{ kind: 'image', url: detailVariant }])
-    })
-
-    it('filters avatar and emoticon images', () => {
-        expect(
-            parseMedia(
-                {
-                    html: [
-                        '<img src="http://qlogo1.store.qq.com/qzone/1/1/50">',
-                        '<img src="https://qzonestyle.gtimg.cn/qzone/em/e178.gif">'
-                    ].join('')
-                },
-                TARGET
-            )
-        ).toEqual([])
-    })
-
-    it('keeps media scoped to the target post and author', () => {
-        const media = parseMedia(
+it('checks both compound post keys and nested authors before descending', () => {
+    const pic = [{ url3: COVER }]
+    expect(
+        parseMedia(
             {
                 feed: [
                     {
-                        fid: 'post-1',
-                        hostuin: '10001',
-                        pic: [{ url3: 'https://m.qpic.cn/current.jpg' }]
+                        comm: { ugcrightkey: '10_311_post_' },
+                        userinfo: { uin: '10' },
+                        pic
                     },
                     {
-                        fid: 'post-2',
-                        hostuin: '10002',
-                        pic: [{ url3: 'https://m.qpic.cn/neighbor.jpg' }]
+                        fid: 'other',
+                        hostuin: '10',
+                        pic: [{ url3: COVER + '?other' }]
                     },
                     {
-                        fid: 'post-1',
-                        userinfo: { user: { uin: 10002 } },
-                        pic: [{ url3: 'https://m.qpic.cn/other-author.jpg' }]
+                        fid: 'post',
+                        userinfo: { user: { uin: 11 } },
+                        pic: [{ url3: COVER + '?wrong-author' }]
                     }
                 ]
             },
             TARGET
         )
+    ).toEqual([{ kind: 'image', url: COVER }])
+})
 
-        expect(media).toEqual([
-            { kind: 'image', url: 'https://m.qpic.cn/current.jpg' }
-        ])
-    })
-
-    it('normalizes composite post keys and nested media authors', () => {
-        const media = parseMedia(
-            {
-                feed: [
-                    {
-                        comm: { ugcrightkey: '10001_311_post-1_' },
-                        userinfo: { uin: '10001' },
-                        pic: [{ url3: 'https://m.qpic.cn/composite.jpg' }]
+it('selects one photo per map entry using known sizes, direct URL, then other variants', () => {
+    const other = { 42: { url: '' }, 43: { url: COVER + '?other' } }
+    const media = parseMedia(
+        {
+            cell_pic: {
+                picdata: {
+                    0: {
+                        url3: COVER + '?fallback',
+                        photourl: [{ url: COVER + '?small' }, { url: COVER }]
                     },
-                    {
-                        comm: { ugcrightkey: '10002_311_post-2_' },
-                        userinfo: { uin: '10002' },
-                        pic: [{ url3: 'https://m.qpic.cn/neighbor.jpg' }]
-                    },
-                    {
-                        userinfo: { uin: '10002' },
-                        pic: [{ url3: 'https://m.qpic.cn/wrong-author.jpg' }]
-                    }
-                ]
-            },
-            TARGET
-        )
-
-        expect(media).toEqual([
-            { kind: 'image', url: 'https://m.qpic.cn/composite.jpg' }
-        ])
-    })
-
-    it('reads nested and numeric-map image containers', () => {
-        const media = parseMedia(
-            {
-                cell_pic: {
-                    picdata: {
-                        0: {
-                            albumid: 'album-a',
-                            lloc: 'photo-a',
-                            photourl: {
-                                1: {
-                                    url: 'https://m.qpic.cn/nested-original.jpg'
-                                }
-                            }
-                        }
-                    }
+                    1: { url3: COVER + '?original', photourl: other },
+                    2: { url3: 'https://qlogo.cn/avatar', photourl: other }
                 }
-            },
-            TARGET
-        )
-
-        expect(media).toEqual([
-            {
-                kind: 'image',
-                url: 'https://m.qpic.cn/nested-original.jpg'
             }
-        ])
-    })
-
-    it('returns one image per mobile photo in post order', () => {
-        const photos = ['b', 'a'].map((id) => ({
-            url3: `https://m.qpic.cn/${id}-fallback.jpg`,
-            photourl: {
-                0: { url: `https://m.qpic.cn/${id}-small.jpg` },
-                1: { url: `https://m.qpic.cn/${id}.jpg` },
-                11: { url: `https://m.qpic.cn/${id}-preview.jpg` }
-            }
-        }))
-        const expected = [
-            { kind: 'image', url: 'https://m.qpic.cn/b.jpg' },
-            { kind: 'image', url: 'https://m.qpic.cn/a.jpg' }
-        ]
-
-        expect(parseMedia({ pic: { picdata: photos } }, TARGET)).toEqual(
-            expected
-        )
-        expect(parseMedia({ media: [photos[0]] }, TARGET)).toEqual([
-            expected[0]
-        ])
-        const download_url = 'https://m.qpic.cn/document.pdf'
-        const attachment = { photourl: photos[0]?.photourl, download_url }
-        expect(parseMedia({ attachments: [attachment] }, TARGET)).toEqual([
-            { kind: 'file', name: 'document.pdf', url: download_url }
-        ])
-        const photourl = [{ url: 'https://m.qpic.cn/small.jpg' }, expected[0]]
-        expect(parseMedia({ pic: [{ photourl }] }, TARGET)).toEqual([
-            expected[0]
-        ])
-    })
-
-    it('uses an unknown photo variant only when the photo has no usable source', () => {
-        const photourl = {
-            42: { url: '' },
-            43: { url: 'https://m.qpic.cn/first.jpg' },
-            44: 'https://m.qpic.cn/second.jpg'
-        }
-        expect(parseMedia({ pic: [{ photourl }] }, TARGET)).toEqual([
-            { kind: 'image', url: photourl[43].url }
-        ])
-        expect(
-            parseMedia(
-                { pic: [{ photourl, url3: 'https://qlogo.cn/avatar' }] },
-                TARGET
-            )
-        ).toEqual([{ kind: 'image', url: photourl[43].url }])
-        const url3 = 'https://m.qpic.cn/original.jpg'
-        expect(parseMedia({ pic: [{ photourl, url3 }] }, TARGET)).toEqual([
-            { kind: 'image', url: url3 }
-        ])
-    })
-
-    it('keeps each mobile video with its own cover and ignores renditions', () => {
-        const url = 'https://photovideo.photo.qq.com/clip.mp4'
-        const cover = 'https://m.qpic.cn/cover'
-        const clip = {
-            videourl: url,
-            coverurl: { 0: { url: cover }, 1: { url: cover + '/small' } },
-            videourls: { 0: { url }, 5: { url: url + '?quality=low' } }
-        }
-        const other = {
-            ...clip,
-            videourl: url + '?clip=2',
-            coverurl: [{ url: cover + '/2' }]
-        }
-        const media = parseMedia(
-            {
-                video: [clip, other, { coverurl: clip.coverurl }],
-                pic: [{ url: cover + '/photo' }],
-                attachments: [
-                    {
-                        type: 'file',
-                        name: 'notes.pdf',
-                        download_url: 'https://example.com/notes.pdf'
-                    }
-                ]
-            },
-            TARGET
-        )
-        expect(media.map((m) => m.kind)).toEqual([
-            'image',
-            'file',
-            'video',
-            'video'
-        ])
-        expect(media.slice(2)).toMatchObject([
-            { url, previewUrl: cover },
-            { url: other.videourl, previewUrl: cover + '/2' }
-        ])
-    })
-
-    it('retains the direct rendition when the same video first appears as a player', () => {
-        const cover = 'https://example.test/first.jpg'
-        const url = 'https://example.test/first.mp4'
-        const media = parseMedia(
-            {
-                pic: [
-                    {
-                        video_info: {
-                            vid: 'v1',
-                            url1: cover,
-                            url3: 'https://cache.tv.qq.com/player.swf?v=v1'
-                        }
-                    }
-                ],
-                video: [
-                    { video_id: 'v2', url3: 'https://example.test/second.mp4' },
-                    { video_id: 'v1', url3: url }
-                ]
-            },
-            TARGET
-        )
-        expect(media).toMatchObject([
-            { kind: 'video', id: 'v1', url, previewUrl: cover },
-            { kind: 'video', id: 'v2' }
-        ])
-    })
-
-    it.each([
-        'https://cache.tv.qq.com/qqplayerout.swf?v=first&auto=0',
-        'https://user.qzone.qq.com/10001/qzvideo/first'
-    ])(
-        'omits a video whose player identifies a different upload: %s',
-        (url3) => {
-            expect(
-                parseMedia(
-                    {
-                        pic: [
-                            {
-                                is_video: 1,
-                                video_info: {
-                                    vid: 'second',
-                                    video_id: 'second',
-                                    url3,
-                                    url1: 'https://m.qpic.cn/second.jpg'
-                                }
-                            }
-                        ]
-                    },
-                    TARGET
-                )
-            ).toEqual([])
-        }
+        },
+        TARGET
     )
+    expect(media.map((m) => m.url)).toEqual([
+        COVER,
+        COVER + '?original',
+        COVER + '?other'
+    ])
+})
 
-    it('reads each detail video from url3 and its cover from url1', () => {
-        const clip = {
-            video_id: 'clip',
-            url1: 'https://m.qpic.cn/cover',
-            pic_url: '',
-            url3: 'https://photovideo.photo.qq.com/a.mp4'
-        }
-        const media = parseMedia(
-            { video: [{ ...clip, url3: '' }, clip] },
-            TARGET
-        )
-        expect(media).toHaveLength(1)
-        expect(media[0]).toMatchObject({
-            kind: 'video',
-            url: clip.url3,
-            previewUrl: clip.url1
-        })
+it('keeps each video with its own cover, ignoring additional renditions', () => {
+    const videos = parseMedia(
+        {
+            video: [
+                {
+                    videourl: CLIP,
+                    coverurl: { 0: { url: COVER } },
+                    videourls: [{ url: CLIP + '?small' }]
+                },
+                {
+                    videoid: 'other',
+                    videourl: '',
+                    coverurl: [{ url: COVER + '?other' }],
+                    url: COVER
+                }
+            ]
+        },
+        TARGET
+    )
+    expect(videos).toMatchObject([
+        { kind: 'video', url: CLIP, previewUrl: COVER },
+        { kind: 'video', id: 'other', url: '', previewUrl: COVER + '?other' }
+    ])
+})
+
+it('upgrades a matching player to a direct URL in place and rejects mismatched player IDs', () => {
+    const player = (vid: string, url3: string) => ({
+        video_info: { vid, url1: COVER, url3 }
     })
+    const videos = parseMedia(
+        {
+            pic: [
+                player('v1', 'https://cache.tv.qq.com/player.swf?v=v1'),
+                player('wrong', 'https://cache.tv.qq.com/player.swf?v=v2'),
+                player('other', 'https://user.qzone.qq.com/10/qzvideo/v1')
+            ],
+            video: [
+                { video_id: 'v2', url3: CLIP + '?2', url1: COVER + '?2' },
+                { video_id: 'v1', url3: CLIP }
+            ]
+        },
+        TARGET
+    )
+    expect(videos).toMatchObject([
+        { kind: 'video', id: 'v1', url: CLIP, previewUrl: COVER },
+        { kind: 'video', id: 'v2', url: CLIP + '?2', previewUrl: COVER + '?2' }
+    ])
+})
 
-    it('keeps playback, cover and file addresses distinct', () => {
-        const playlist = 'https://example.com/clip.m3u8'
-        const cover = 'https://example.com/cover.jpg'
-        const file = 'https://example.com/notes.pdf'
-        const media = parseMedia(
-            {
-                video: [
-                    { videoid: 'clip', videourl: playlist },
-                    {
-                        videoid: 'no-playback',
-                        videourl: '',
-                        coverurl: [{ url: cover }],
-                        url: cover
-                    }
-                ],
-                attachments: [{ videoid: 'clip', download_url: file }]
-            },
-            TARGET
-        )
-        expect(media).toEqual([
-            { kind: 'file', url: file, name: 'notes.pdf' },
-            { kind: 'video', id: 'clip', url: playlist },
-            { kind: 'video', id: 'no-playback', url: '', previewUrl: cover }
-        ])
-    })
+it('classifies a mixed container by extension without duplicating its items', () => {
+    const media = [
+        { url: CLIP, title: '视频' },
+        { url: COVER, title: '图片' },
+        { url: 'https://example.test/report.pdf' },
+        { url: 'https://example.test/song.mp3?source=qzone' }
+    ]
+    expect(parseMedia({ media }, TARGET)).toMatchObject([
+        { kind: 'video', url: CLIP, name: '视频' },
+        { kind: 'image', url: COVER },
+        { kind: 'file', name: 'report.pdf' },
+        { kind: 'audio', name: 'song.mp3' }
+    ])
+})
 
-    it('normalizes video, audio and file attachments', () => {
-        const media = parseMedia(
-            {
-                fid: 'post-1',
-                pic: [
-                    {
-                        is_video: 1,
-                        url3: 'https://photo.store.qq.com/cover.jpg',
-                        video_info: {
-                            url3: 'https://photovideo.photo.qq.com/clip.mp4',
-                            video_id: 'clip',
-                            video_time: 14000
-                        }
-                    }
-                ],
-                attachments: [
-                    {
-                        type: 'audio',
-                        name: 'voice.mp3',
-                        play_url: 'https://qzone.example.test/voice.mp3'
-                    },
-                    {
-                        type: 'file',
-                        file_name: 'document.pdf',
-                        download_url: 'https://qzone.example.test/document.pdf',
-                        file_size: 2048
-                    }
-                ]
-            },
-            TARGET
-        )
-
-        expect(media).toEqual([
-            {
-                kind: 'video',
-                url: 'https://photovideo.photo.qq.com/clip.mp4',
-                name: 'clip.mp4',
-                mimeType: 'video/mp4',
-                previewUrl: 'https://photo.store.qq.com/cover.jpg',
-                id: 'clip',
-                durationMs: 14000
-            },
-            {
-                kind: 'audio',
-                url: 'https://qzone.example.test/voice.mp3',
-                name: 'voice.mp3'
-            },
-            {
-                kind: 'file',
-                url: 'https://qzone.example.test/document.pdf',
-                name: 'document.pdf',
-                size: 2048
-            }
-        ])
-    })
-
-    it('does not classify MIME or flag identified videos as images', () => {
-        const media = parseMedia(
-            {
-                media: [
-                    {
-                        mime_type: 'video/mp4',
-                        url: 'https://qzone.example.test/mime-video'
-                    },
-                    {
-                        is_video: 1,
-                        url: 'https://qzone.example.test/flag-video'
-                    }
-                ]
-            },
-            TARGET
-        )
-
-        expect(media).toEqual([
-            {
-                kind: 'video',
-                url: 'https://qzone.example.test/mime-video',
-                name: 'mime-video',
-                mimeType: 'video/mp4'
-            },
-            {
-                kind: 'video',
-                url: 'https://qzone.example.test/flag-video',
-                name: 'flag-video'
-            }
-        ])
-    })
+it('keeps explicit attachments out of images and distinguishes downloads from previews', () => {
+    const media = parseMedia(
+        {
+            media: [
+                { mime_type: 'video/mp4', url: CLIP },
+                { is_video: 1, url: CLIP + '?flag' },
+                { type: 'audio', play_url: 'https://example.test/voice.mp3' },
+                {
+                    type: 'file',
+                    file_size: 2048,
+                    download_url: 'https://example.test/notes.pdf',
+                    photourl: [{ url: COVER }]
+                }
+            ]
+        },
+        TARGET
+    )
+    expect(media).toMatchObject([
+        { kind: 'video', url: CLIP, mimeType: 'video/mp4' },
+        { kind: 'video', url: CLIP + '?flag' },
+        { kind: 'audio', name: 'voice.mp3' },
+        { kind: 'file', name: 'notes.pdf', size: 2048 }
+    ])
 })

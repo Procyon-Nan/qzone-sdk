@@ -34,14 +34,18 @@ export function parseShareCard(
             : undefined
     const url = normalizeRemoteUrl(card?.actionturl) || embeddedUrl
     const photos = card?.picdata ?? asRecord(original?.cell_pic)?.picdata
-    const previewUrl = asRecords(photos).map(imageSource).find(Boolean)
+    let previewUrl = ''
+    for (const photo of asRecords(photos)) {
+        previewUrl = imageSource(photo)
+        if (previewUrl) break
+    }
     const share = {
         ...(title !== undefined ? { title } : {}),
         ...(summary !== undefined ? { summary } : {}),
         ...(url ? { url } : {}),
         ...(previewUrl ? { previewUrl } : {})
     }
-    return Object.keys(share).length ? Object.freeze(share) : undefined
+    return Object.keys(share).length ? share : undefined
 }
 
 function text(value: unknown): string | undefined {

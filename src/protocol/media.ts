@@ -2,7 +2,7 @@ import type { QzoneMedia } from '../types.js'
 import { extractHtmlAttribute } from './html.js'
 import {
     ATTACHMENT_SOURCE_KEYS,
-    isNonImageRecord,
+    isVideoFile,
     isVideoPlayer,
     videoPlayerId,
     mediaKind,
@@ -37,9 +37,7 @@ const IMAGE_CONTAINERS = [
     'picList',
     'piclist',
     'imageList',
-    'imagelist',
-    'media',
-    'medias'
+    'imagelist'
 ] as const
 const ATTACHMENT_CONTAINERS = [
     'attachments',
@@ -53,10 +51,9 @@ const ATTACHMENT_CONTAINERS = [
     'musics',
     'video',
     'cell_video',
-    'videos',
-    'media',
-    'medias'
+    'videos'
 ] as const
+const MIXED_CONTAINERS = ['media', 'medias'] as const
 const NESTED_CONTAINERS = [
     'data',
     'feed',
@@ -96,13 +93,7 @@ const IMAGE_SOURCE_KEYS = [
 ] as const
 const VIDEO_SOURCE_KEYS = [...ATTACHMENT_SOURCE_KEYS, 'url3', 'url']
 const MEDIA_SOURCE_KEYS = [...ATTACHMENT_SOURCE_KEYS, ...IMAGE_SOURCE_KEYS]
-const MARKUP_KEYS = [
-    'html',
-    'htmlContent',
-    'contentHtml',
-    'content',
-    'summary'
-] as const
+const MARKUP_KEYS = ['html', 'htmlContent', 'contentHtml'] as const
 
 const ATTACHMENT_CHILDREN = new Set<string>(ATTACHMENT_CONTAINERS)
 const IMAGE_CHILDREN = new Set<string>([
@@ -116,22 +107,38 @@ export interface MediaTarget {
     readonly authorId: string
 }
 
-interface MediaCollector {
-    readonly result: QzoneMedia[]
-    readonly add: (media: QzoneMedia, identity?: string) => void
-}
-
 export function parseMedia(
-    value: unknown,
+    root: ProtocolRecord,
     target: MediaTarget
 ): readonly QzoneMedia[] {
-    const root = asRecord(value)
-    if (!root) {
-        return []
-    }
-    const collector = createCollector()
+    const result: QzoneMedia[] = []
+    const positions = new Map<string, number>()
+    const seenSources = new Set<string>()
 
-    // A video owns both its covers and its playback variants. Neither walker descends into it.
+    function add(media: QzoneMedia, identity?: string) {
+        const source = media.url ? imageSourceKey(media.url) : identity
+        const sourceKey = `${media.kind}:${source}`
+        const key = identity ? `${media.kind}:${identity}` : sourceKey
+        const index = positions.get(key)
+        if (index === undefined) {
+            if (seenSources.has(sourceKey)) return
+            positions.set(key, result.length)
+            result.push(Object.freeze(media))
+        } else {
+            const previous = result[index]!
+            if (
+                previous.kind !== 'video' ||
+                previous.url ||
+                media.kind !== 'video' ||
+                !media.url
+            )
+                return
+            result[index] = Object.freeze({ ...previous, ...media })
+        }
+        seenSources.add(sourceKey)
+    }
+
+    // 视频的封面和清晰度变体只属于当前视频，读取后停止向下遍历。
     function collectVideo(record: ProtocolRecord): boolean {
         const info =
             asRecord(record.video_info ?? record.videoInfo) ??
@@ -142,7 +149,7 @@ export function parseMedia(
             url = playbackSource(info, VIDEO_SOURCE_KEYS)
             if (!url) {
                 const alternate = mediaSource(info)
-                if (alternate && mediaKind({}, alternate) === 'video')
+                if (alternate && isVideoFile(new URL(alternate).pathname))
                     url = alternate
             }
             previewUrl =
@@ -186,7 +193,7 @@ export function parseMedia(
             url && /\.mp4$/iu.test(new URL(url).pathname)
                 ? { name: `${id || 'qzone-video'}.mp4`, mimeType: 'video/mp4' }
                 : {}
-        collector.add(
+        add(
             {
                 kind: 'video',
                 ...(id ? { id } : {}),
@@ -195,166 +202,104 @@ export function parseMedia(
                 ...(previewUrl ? { previewUrl } : {}),
                 ...(durationMs > 0 ? { durationMs } : {})
             },
-            id || undefined
+            id
         )
         return true
     }
 
-    const walkImages = (node: unknown, depth: number): void => {
-        if (depth < 0) {
+    function collectImage(record: ProtocolRecord) {
+        const url = imageSource(record)
+        if (!url) return
+        const width = toInteger(firstValue(record, ['origin_width', 'width']))
+        const height = toInteger(
+            firstValue(record, ['origin_height', 'height'])
+        )
+        add(
+            {
+                kind: 'image',
+                url,
+                ...(width > 0 ? { width } : {}),
+                ...(height > 0 ? { height } : {})
+            },
+            photoIdentity(record)
+        )
+    }
+
+    function collectAttachment(record: ProtocolRecord, mixed: boolean) {
+        const url = mediaSource(record)
+        if (!url) {
+            if (mixed && record.photourl) collectImage(record)
             return
         }
-        if (typeof node === 'string') {
-            for (const source of extractMarkupImages(node)) {
-                if (isPostImage(source)) {
-                    collector.add({ kind: 'image', url: source })
-                }
+        const name = mediaName(record, url)
+        const kind = mediaKind(record, name, mixed ? url : undefined)
+        if (kind === 'image') {
+            if (mixed) collectImage(record)
+            return
+        }
+        if (kind === 'video' && isVideoPlayer(url)) return
+        const mimeType = toText(
+            firstValue(record, ['mime_type', 'content_type', 'mime'])
+        ).trim()
+        const size = toInteger(
+            firstValue(record, ['size', 'file_size', 'fileSize'])
+        )
+        const durationMs = toInteger(
+            firstValue(record, ['duration_ms', 'duration'])
+        )
+        add({
+            kind,
+            url,
+            ...(name ? { name } : {}),
+            ...(mimeType ? { mimeType } : {}),
+            ...(size > 0 ? { size } : {}),
+            ...(kind !== 'file' && durationMs > 0 ? { durationMs } : {})
+        })
+    }
+
+    function walk(
+        node: unknown,
+        depth: number,
+        mode: 'image' | 'attachment' | 'mixed'
+    ) {
+        if (mode !== 'attachment' && typeof node === 'string') {
+            for (const url of extractMarkupImages(node)) {
+                if (isPostImage(url)) add({ kind: 'image', url })
             }
             return
         }
         for (const record of asRecords(node)) {
-            if (!belongsTo(record, target)) {
-                continue
+            if (!belongsTo(record, target) || collectVideo(record)) continue
+            if (mode === 'image') {
+                if (mediaKind(record) !== 'image') continue
+                collectImage(record)
+            } else {
+                collectAttachment(record, mode === 'mixed')
             }
-            if (collectVideo(record)) continue
-            if (isNonImageRecord(record)) {
-                continue
-            }
-            const source = imageSource(record)
-            if (source) {
-                const width = toInteger(
-                    firstValue(record, ['origin_width', 'width'])
+            if (!depth) continue
+            for (const [key, child] of Object.entries(record)) {
+                if (key === 'media' || key === 'medias')
+                    walk(child, depth - 1, 'mixed')
+                else if (IMAGE_CHILDREN.has(key))
+                    walk(child, depth - 1, 'image')
+                else if (ATTACHMENT_CHILDREN.has(key))
+                    walk(child, depth - 1, 'attachment')
+                else if (
+                    child &&
+                    typeof child === 'object' &&
+                    !['photourl', 'coverurl', 'videodata'].includes(key)
                 )
-                const height = toInteger(
-                    firstValue(record, ['origin_height', 'height'])
-                )
-                collector.add(
-                    {
-                        kind: 'image',
-                        url: source,
-                        ...(width > 0 ? { width } : {}),
-                        ...(height > 0 ? { height } : {})
-                    },
-                    photoIdentity(record) || undefined
-                )
-            }
-            if (depth === 0) {
-                continue
-            }
-            for (const child of mediaChildren(record, IMAGE_CHILDREN)) {
-                walkImages(child, depth - 1)
+                    walk(child, depth - 1, mode)
             }
         }
     }
 
-    for (const key of IMAGE_CONTAINERS) {
-        walkImages(root[key], 4)
-    }
-    for (const key of NESTED_CONTAINERS) {
-        walkImages(root[key], 3)
-    }
-    for (const key of MARKUP_KEYS) {
-        walkImages(root[key], 1)
-    }
-
-    const walkAttachments = (node: unknown, depth: number): void => {
-        if (depth < 0) {
-            return
-        }
-        for (const record of asRecords(node)) {
-            if (!belongsTo(record, target)) {
-                continue
-            }
-            if (collectVideo(record)) continue
-            const source = mediaSource(record)
-            const kind = source ? mediaKind(record, source) : null
-            if (
-                source &&
-                kind &&
-                kind !== 'image' &&
-                !(kind === 'video' && isVideoPlayer(source))
-            ) {
-                const name = mediaName(record, source)
-                const mimeType = toText(
-                    firstValue(record, ['mime_type', 'content_type', 'mime'])
-                ).trim()
-                const size = toInteger(
-                    firstValue(record, ['size', 'file_size', 'fileSize'])
-                )
-                const durationMs = toInteger(
-                    firstValue(record, ['duration_ms', 'duration'])
-                )
-                collector.add({
-                    kind,
-                    url: source,
-                    ...(name ? { name } : {}),
-                    ...(mimeType ? { mimeType } : {}),
-                    ...(size > 0 ? { size } : {}),
-                    ...(kind !== 'file' && durationMs > 0 ? { durationMs } : {})
-                })
-            }
-            for (const child of mediaChildren(record, ATTACHMENT_CHILDREN)) {
-                walkAttachments(child, depth - 1)
-            }
-        }
-    }
-    for (const key of ATTACHMENT_CONTAINERS) {
-        walkAttachments(root[key], 4)
-    }
-    return Object.freeze(collector.result)
-}
-
-function* mediaChildren(
-    record: ProtocolRecord,
-    containers: ReadonlySet<string>
-) {
-    for (const key of containers) {
-        if (record[key] !== undefined) yield record[key]
-    }
-    for (const [key, child] of Object.entries(record)) {
-        if (
-            !containers.has(key) &&
-            key !== 'photourl' &&
-            key !== 'coverurl' &&
-            key !== 'videodata' &&
-            typeof child === 'object' &&
-            child !== null
-        ) {
-            yield child
-        }
-    }
-}
-
-function createCollector(): MediaCollector {
-    const result: QzoneMedia[] = []
-    const positions = new Map<string, number>()
-    const seenSources = new Set<string>()
-    return {
-        result,
-        add: (media, identity) => {
-            const key = `${media.kind}:${identity ?? imageSourceKey(media.url)}`
-            const sourceKey = media.url
-                ? `${media.kind}:${imageSourceKey(media.url)}`
-                : key
-            const index = positions.get(key)
-            if (index !== undefined) {
-                const previous = result[index]!
-                if (
-                    previous.kind === 'video' &&
-                    !previous.url &&
-                    media.kind === 'video' &&
-                    media.url
-                ) {
-                    result[index] = Object.freeze({ ...previous, ...media })
-                    seenSources.add(sourceKey)
-                }
-            } else if (!seenSources.has(sourceKey)) {
-                positions.set(key, result.length)
-                seenSources.add(sourceKey)
-                result.push(Object.freeze(media))
-            }
-        }
-    }
+    for (const key of IMAGE_CONTAINERS) walk(root[key], 4, 'image')
+    for (const key of MIXED_CONTAINERS) walk(root[key], 4, 'mixed')
+    for (const key of NESTED_CONTAINERS) walk(root[key], 3, 'image')
+    for (const key of MARKUP_KEYS) walk(root[key], 1, 'image')
+    for (const key of ATTACHMENT_CONTAINERS) walk(root[key], 4, 'attachment')
+    return Object.freeze(result)
 }
 
 export function imageSource(record: ProtocolRecord): string {
@@ -416,11 +361,8 @@ function playbackSource(
     return candidates.find((url) => !isVideoPlayer(url)) ?? candidates[0] ?? ''
 }
 
-function mediaSource(
-    record: ProtocolRecord,
-    keys: readonly string[] = MEDIA_SOURCE_KEYS
-): string {
-    for (const key of keys) {
+function mediaSource(record: ProtocolRecord): string {
+    for (const key of MEDIA_SOURCE_KEYS) {
         const source = normalizeRemoteUrl(record[key])
         if (source) {
             return source
