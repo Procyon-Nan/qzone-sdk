@@ -11,6 +11,7 @@ import type {
     PostMutationResult,
     PostReference,
     PublishPostOptions,
+    QzoneMedia,
     QzonePost
 } from '../types.js'
 import { mutationStatus, recentWrite } from './verification.js'
@@ -73,19 +74,30 @@ export class PublishOperations {
     ): Promise<QzonePost | null> {
         try {
             const expectedContent = normalizeTextWhitespace(options.content)
+            const recent = recentWrite(sentAt)
+            const matchesMedia = (media: readonly QzoneMedia[]) => {
+                if (media.length !== options.images.length + videoIds.length)
+                    return false
+                let videos = 0
+                for (const item of media) {
+                    if (item.kind === 'image') continue
+                    if (item.kind !== 'video' || item.id !== videoIds[videos])
+                        return false
+                    videos++
+                }
+                return videos === videoIds.length
+            }
             let target = reference
             if (!target) {
                 const page = await this.feeds.listFeeds({
                     scope: 'self',
                     limit: 20
                 })
-                const recent = recentWrite(sentAt)
                 const matches = page.items.filter(
                     (post) =>
                         post.authorId === this.session.accountId &&
                         post.content === expectedContent &&
-                        (videoIds.length > 0 ||
-                            post.media.length === options.images.length) &&
+                        (videoIds.length > 0 || matchesMedia(post.media)) &&
                         recent(post.createdAt)
                 )
                 if (matches.length !== 1) return null
@@ -93,15 +105,11 @@ export class PublishOperations {
                 if (!videoIds.length) return match
                 target = match
             }
-            if (!videoIds.length)
-                return await this.posts.getPost({ post: target })
             const post = await this.posts.getPublishedDetail(target)
-            if (!post || post.content !== expectedContent) return null
-            const clips = post.media.filter((item) => item.kind === 'video')
-            return post.media.filter((item) => item.kind === 'image').length ===
-                options.images.length &&
-                clips.length === videoIds.length &&
-                clips.every((clip, i) => clip.id === videoIds[i])
+            return post &&
+                post.content === expectedContent &&
+                (!post.createdAt || recent(post.createdAt)) &&
+                matchesMedia(post.media)
                 ? toPublicPost(post)
                 : null
         } catch {

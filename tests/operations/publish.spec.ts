@@ -96,7 +96,7 @@ it('copies image bytes and keeps order across at most five concurrent uploads', 
     const { client, calls } = setup([
         ...uploads,
         jsonResponse({ data: { tid: 'id' } }),
-        textResponse('', { status: 404 })
+        jsonResponse(post('id'))
     ])
     const pending = client.publishPost({ images })
     images[0]!.data.fill(0)
