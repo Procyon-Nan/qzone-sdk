@@ -1,34 +1,17 @@
-export type FakeFetchHandler = (
-    request: Request
-) => Response | Promise<Response>
+export type FakeFetchStep =
+    Response | ((request: Request) => Response | Promise<Response>)
 
-export type FakeFetchStep = Response | FakeFetchHandler
-
-export interface FakeFetch {
-    readonly fetch: typeof globalThis.fetch
-    readonly calls: readonly Request[]
-}
-
-export function createFakeFetch(steps: readonly FakeFetchStep[]): FakeFetch {
-    const queue = [...steps]
+export function createFakeFetch(steps: readonly FakeFetchStep[]) {
     const calls: Request[] = []
-
-    const fetch = async (
-        input: RequestInfo | URL,
-        init?: RequestInit
-    ): Promise<Response> => {
+    const fetch: typeof globalThis.fetch = async (input, init) => {
         const request = new Request(input, init)
-        calls.push(request.clone())
-
-        const step = queue.shift()
-        if (step === undefined) {
+        const step = steps[calls.length]
+        calls.push(request)
+        if (!step)
             throw new Error(
                 `Unexpected fetch call: ${request.method} ${request.url}`
             )
-        }
-
-        return typeof step === 'function' ? step(request) : step.clone()
+        return typeof step === 'function' ? step(request.clone()) : step.clone()
     }
-
     return { fetch, calls }
 }

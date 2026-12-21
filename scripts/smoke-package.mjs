@@ -2,258 +2,180 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const requiredPackageFiles = [
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const dist = [
+    'index.cjs',
+    'index.cjs.map',
+    'index.d.cts',
+    'index.d.ts',
+    'index.js',
+    'index.js.map'
+]
+const files = [
     'LICENSE',
     'README.md',
-    'dist/index.cjs',
-    'dist/index.cjs.map',
-    'dist/index.d.cts',
-    'dist/index.d.ts',
-    'dist/index.js',
-    'dist/index.js.map',
-    'package.json'
-]
-const forbiddenPackagePrefixes = [
-    '.codegraph/',
-    'coverage/',
-    'scripts/',
-    'src/',
-    'tests/',
-    'tmp/'
-]
-const publicRuntimeExports = [
-    'QzoneAuthError',
-    'QzoneCancelledError',
-    'QzoneClient',
-    'QzoneError',
-    'QzoneNotFoundError',
-    'QzoneParseError',
-    'QzonePermissionError',
-    'QzoneRateLimitError',
-    'QzoneRequestError',
-    'QzoneValidationError'
-]
+    'package.json',
+    ...dist.map((name) => 'dist/' + name)
+].sort()
+const errorCodes = {
+    QzoneAuthError: 'QZONE_AUTH',
+    QzoneCancelledError: 'QZONE_CANCELLED',
+    QzoneNotFoundError: 'QZONE_NOT_FOUND',
+    QzoneParseError: 'QZONE_PARSE',
+    QzonePermissionError: 'QZONE_PERMISSION',
+    QzoneRateLimitError: 'QZONE_RATE_LIMIT',
+    QzoneRequestError: 'QZONE_REQUEST',
+    QzoneValidationError: 'QZONE_VALIDATION'
+}
 
-verifyBuildPaths()
-verifyPublishedPackage()
+const consumer = mkdtempSync(join(tmpdir(), 'qzone-sdk-smoke-'))
+try {
+    const [pack] = JSON.parse(
+        npm(
+            root,
+            'pack',
+            '--json',
+            '--ignore-scripts',
+            '--pack-destination',
+            consumer
+        )
+    )
+    const entries = pack.files
+        .map(({ path }) => path.replaceAll('\\', '/'))
+        .sort()
+    assert.deepEqual(entries, files, 'Unexpected npm package contents')
+    writeFileSync(join(consumer, 'package.json'), '{"private":true}')
+    npm(
+        consumer,
+        'install',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+        '--package-lock=false',
+        join(consumer, pack.filename)
+    )
+    verifyBuild()
+    verifyImports()
+    console.log('Package contents and ESM/CommonJS imports are valid.')
+} finally {
+    rmSync(consumer, { recursive: true, force: true })
+}
 
-console.log('Package contents and ESM/CommonJS imports are valid.')
-
-function verifyBuildPaths() {
-    for (const path of requiredPackageFiles.filter((file) =>
-        file.startsWith('dist/')
-    )) {
-        const contents = readFileSync(join(packageRoot, path), 'utf8')
-        assertNoAbsolutePath(contents, path)
-
-        if (path.endsWith('.map')) {
-            const sourceMap = JSON.parse(contents)
-            for (const source of sourceMap.sources ?? []) {
-                assert.ok(
-                    !isAbsoluteOrFileUrl(source),
-                    `${path} contains absolute source path ${source}`
-                )
-            }
-        }
-    }
-
+function verifyBuild() {
+    const directory = join(consumer, 'node_modules', 'qzone-sdk', 'dist')
+    const read = (name) => readFileSync(join(directory, name), 'utf8')
     assert.equal(
-        readFileSync(join(packageRoot, 'dist/index.d.ts'), 'utf8'),
-        readFileSync(join(packageRoot, 'dist/index.d.cts'), 'utf8'),
+        read('index.d.ts'),
+        read('index.d.cts'),
         'ESM and CommonJS declarations differ'
     )
-}
-
-function verifyPublishedPackage() {
-    const consumerRoot = mkdtempSync(join(tmpdir(), 'qzone-sdk-smoke-'))
-    try {
-        const output = runNpm(
-            [
-                'pack',
-                '--json',
-                '--ignore-scripts',
-                '--pack-destination',
-                consumerRoot
-            ],
-            packageRoot
+    for (const name of dist) {
+        const contents = read(name)
+        for (const path of [
+            root,
+            root.replaceAll('\\', '/'),
+            root.replaceAll('/', '\\')
+        ])
+            assert.ok(
+                !contents.includes(path),
+                `${name} exposes the local package path`
+            )
+        assert.doesNotMatch(
+            contents,
+            /(?:file:\/\/\/|(?:^|[^A-Za-z])[A-Za-z]:[\\/])/mu
         )
-        const [packResult] = JSON.parse(output)
-        assert.ok(packResult, 'npm pack did not return package metadata')
-        verifyPackageContents(packResult.files)
-
-        writeFileSync(
-            join(consumerRoot, 'package.json'),
-            JSON.stringify({ private: true }),
-            'utf8'
-        )
-        runNpm(
-            [
-                'install',
-                '--ignore-scripts',
-                '--no-audit',
-                '--no-fund',
-                '--package-lock=false',
-                join(consumerRoot, packResult.filename)
-            ],
-            consumerRoot
-        )
-
-        const esmPath = join(consumerRoot, 'esm-smoke.mjs')
-        const cjsPath = join(consumerRoot, 'cjs-smoke.cjs')
-        writeFileSync(esmPath, runtimeAssertionSource('import'), 'utf8')
-        writeFileSync(cjsPath, runtimeAssertionSource('require'), 'utf8')
-
-        execFileSync(process.execPath, [esmPath], { stdio: 'inherit' })
-        execFileSync(process.execPath, [cjsPath], { stdio: 'inherit' })
-        verifyTypeImports(consumerRoot)
-    } finally {
-        rmSync(consumerRoot, { recursive: true, force: true })
+        if (name.endsWith('.map')) {
+            for (const path of JSON.parse(contents).sources)
+                assert.ok(
+                    !win32.isAbsolute(path) && !path.startsWith('file:'),
+                    `${name} contains absolute source path ${path}`
+                )
+        }
     }
 }
 
-function verifyTypeImports(consumerRoot) {
-    const source = [
-        "import { QzoneClient, QzoneNotFoundError, QzoneValidationError } from 'qzone-sdk'",
-        "import type { QzoneClientOptions, QzoneErrorCode } from 'qzone-sdk'",
-        "const code: QzoneErrorCode = new QzoneValidationError('invalid').code",
-        "const notFoundCode: QzoneErrorCode = new QzoneNotFoundError('missing').code",
-        'const create = (options: QzoneClientOptions) => new QzoneClient(options)',
-        'void code',
-        'void notFoundCode',
-        'void create'
-    ].join('\n')
-    const esmTypePath = join(consumerRoot, 'esm-smoke.mts')
-    const cjsTypePath = join(consumerRoot, 'cjs-smoke.cts')
-    writeFileSync(esmTypePath, source, 'utf8')
-    writeFileSync(cjsTypePath, source, 'utf8')
-
-    const tscPath = join(
-        packageRoot,
-        'node_modules',
-        'typescript',
-        'bin',
-        'tsc'
-    )
-    execFileSync(
-        process.execPath,
-        [
-            tscPath,
-            '--noEmit',
-            '--strict',
-            '--skipLibCheck',
-            '--target',
-            'ES2022',
-            '--module',
-            'NodeNext',
-            '--moduleResolution',
-            'NodeNext',
-            esmTypePath,
-            cjsTypePath
-        ],
-        { cwd: consumerRoot, stdio: 'inherit' }
+function verifyImports() {
+    const source = `import { QzoneClient, QzoneNotFoundError } from 'qzone-sdk'
+import type { QzoneClientOptions, QzoneErrorCode, MutationOutcome } from 'qzone-sdk'
+declare const options: QzoneClientOptions
+const client = new QzoneClient(options)
+const code: QzoneErrorCode = new QzoneNotFoundError('missing').code
+const outcomes: Record<MutationOutcome, boolean> = {
+    verified: true, accepted: false, unknown: false, 'already-applied': true
+}
+client.listFeeds({ scope: 'profile', userId: '10001' })
+// @ts-expect-error 自己的动态流不接受 userId
+client.listFeeds({ scope: 'self', userId: '10001' })
+// @ts-expect-error 导出的会话只读
+client.exportSession().cookies.uin = '10002'
+`
+    const typeFiles = []
+    for (const [ext, load] of [
+        ['mts', 'await import'],
+        ['cts', 'require']
+    ]) {
+        const script = `const assert = ${load}('node:assert/strict')
+const sdk = ${load}('qzone-sdk')
+const codes = ${JSON.stringify(errorCodes)}
+assert.deepEqual(Object.keys(sdk).sort(), ['QzoneClient', 'QzoneError', ...Object.keys(codes)].sort())
+assert.equal(typeof sdk.QzoneClient, 'function')
+for (const [key, code] of Object.entries(codes)) {
+    const error = new sdk[key]('failure')
+    assert.ok(error instanceof sdk.QzoneError)
+    assert.equal(error.code, code)
+}
+const cause = new Error('network')
+const context = { statusCode: 404 }
+const missing = new sdk.QzoneNotFoundError('missing', { cause, context })
+context.statusCode = 200
+assert.ok(missing instanceof sdk.QzoneRequestError)
+assert.equal(missing.cause, cause)
+assert.equal(missing.context.statusCode, 404)
+assert.ok(Object.isFrozen(missing.context))
+`
+        const mode = ext === 'mts' ? 'module' : 'commonjs'
+        node('--input-type=' + mode, '-e', script)
+        const path = join(consumer, 'consumer.' + ext)
+        writeFileSync(path, source)
+        typeFiles.push(path)
+    }
+    node(
+        fileURLToPath(import.meta.resolve('typescript/bin/tsc')),
+        '--noEmit',
+        '--strict',
+        '--target',
+        'ES2022',
+        '--module',
+        'NodeNext',
+        ...typeFiles
     )
 }
 
-function verifyPackageContents(entries) {
-    const files = new Set(entries.map(({ path }) => path.replaceAll('\\', '/')))
-    for (const path of requiredPackageFiles) {
-        assert.ok(files.has(path), `published package is missing ${path}`)
-    }
-    for (const path of files) {
-        assert.ok(
-            !forbiddenPackagePrefixes.some((prefix) => path.startsWith(prefix)),
-            `published package contains forbidden path ${path}`
+function node(...args) {
+    execFileSync(process.execPath, args, { cwd: consumer, stdio: 'inherit' })
+}
+
+function npm(cwd, ...args) {
+    const env = { ...process.env }
+    for (const key of Object.keys(env)) {
+        if (
+            /^npm_config_(argv|dry_run|version_commit_hooks|version_git_message|version_git_tag|version_tag_prefix)$/iu.test(
+                key
+            )
         )
+            delete env[key]
     }
-}
-
-function runtimeAssertionSource(moduleKind) {
-    const prelude =
-        moduleKind === 'import'
-            ? [
-                  "import assert from 'node:assert/strict'",
-                  "const sdk = await import('qzone-sdk')"
-              ]
-            : [
-                  "const assert = require('node:assert/strict')",
-                  "const sdk = require('qzone-sdk')"
-              ]
-    return [
-        ...prelude,
-        `const expected = ${JSON.stringify(publicRuntimeExports)}`,
-        'assert.deepEqual(Object.keys(sdk).sort(), expected.sort())',
-        "assert.equal(new sdk.QzoneValidationError('invalid').code, 'QZONE_VALIDATION')",
-        "const notFound = new sdk.QzoneNotFoundError('missing')",
-        "assert.equal(notFound.code, 'QZONE_NOT_FOUND')",
-        'assert.ok(notFound instanceof sdk.QzoneRequestError)',
-        "assert.equal(typeof sdk.QzoneClient, 'function')"
-    ].join('\n')
-}
-
-function assertNoAbsolutePath(contents, path) {
-    const packagePaths = [
-        packageRoot,
-        packageRoot.replaceAll('\\', '/'),
-        packageRoot.replaceAll('/', '\\')
-    ]
-    for (const localPath of packagePaths) {
-        assert.ok(
-            !contents.includes(localPath),
-            `${path} exposes the local package path`
-        )
-    }
-    assert.ok(
-        !/(?:file:\/\/\/|(?:^|[^A-Za-z])[A-Za-z]:[\\/])/mu.test(contents),
-        `${path} contains a local absolute path`
-    )
-}
-
-function isAbsoluteOrFileUrl(path) {
-    return (
-        path.startsWith('file:') ||
-        path.startsWith('/') ||
-        /^[A-Za-z]:[\\/]/u.test(path)
-    )
-}
-
-function runNpm(args, cwd) {
-    const options = {
-        cwd,
-        encoding: 'utf8',
-        env: npmEnvironment()
-    }
-    if (process.platform !== 'win32') {
-        return execFileSync('npm', args, options)
-    }
-
-    const npmCli = join(
+    const options = { cwd, encoding: 'utf8', env }
+    if (process.platform !== 'win32') return execFileSync('npm', args, options)
+    const cli = join(
         dirname(process.execPath),
         'node_modules',
         'npm',
         'bin',
         'npm-cli.js'
     )
-    return execFileSync(process.execPath, [npmCli, ...args], options)
-}
-
-function npmEnvironment() {
-    const environment = { ...process.env }
-    const childNpmExcludedOptions = new Set([
-        'npm_config_argv',
-        'npm_config_dry_run',
-        'npm_config_version_commit_hooks',
-        'npm_config_version_git_message',
-        'npm_config_version_git_tag',
-        'npm_config_version_tag_prefix'
-    ])
-    for (const name of Object.keys(environment)) {
-        if (childNpmExcludedOptions.has(name.toLowerCase())) {
-            delete environment[name]
-        }
-    }
-    return environment
+    return execFileSync(process.execPath, [cli, ...args], options)
 }

@@ -84,7 +84,7 @@ qzone-sdk/
 │   └── types.ts            # SDK 公共模型、操作参数与结果类型
 ├── scripts/
 │   ├── release-notes.mjs   # 校验版本标签并提取当前版本发布说明
-│   └── smoke-package.mjs   # 发布包内容及 ESM/CommonJS 导入验收
+│   └── smoke-package.mjs   # 发布包文件、公共错误和双模块消费端验收
 ├── tests/
 │   ├── e2e/
 │   │   ├── harness.ts      # 真实 E2E 配置、证据记录与内存图片
@@ -114,13 +114,10 @@ qzone-sdk/
 │   │   ├── cookies.spec.ts # Cookie 解析与账号识别测试
 │   │   └── gtk.spec.ts     # hash33 与 g_tk 固定向量测试
 │   ├── support/
-│   │   ├── fake-fetch.spec.ts # Fetch 测试工具回归测试
 │   │   ├── fake-fetch.ts   # 可注入、可记录的顺序 Fetch 测试工具
 │   │   └── fixtures.ts     # 测试响应构造工具
-│   ├── errors.spec.ts      # 公共错误体系测试
 │   ├── session.spec.ts     # Session 状态与公共客户端测试
-│   ├── transport.spec.ts   # Fetch Transport 请求与故障语义测试
-│   └── types.spec.ts       # 公共类型契约测试
+│   └── transport.spec.ts   # Fetch Transport 请求与故障语义测试
 ├── .editorconfig           # 编辑器通用格式与 LF 换行约束
 ├── .gitattributes          # Git 文本文件 LF 换行约束
 ├── .gitignore              # Git 忽略规则
