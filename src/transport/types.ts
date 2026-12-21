@@ -14,7 +14,7 @@ export interface TransportEndpoint {
 }
 
 export type TransportParameters = Readonly<
-    Record<string, string | number | null | undefined>
+    Record<string, string | number | undefined>
 >
 
 export interface TransportRequestOptions {

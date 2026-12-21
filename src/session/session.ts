@@ -41,8 +41,10 @@ export class SessionState {
         this.#boundAccountId = this.#session.accountId
     }
 
-    get accountId(): QzoneId | null {
-        return this.#session?.accountId ?? null
+    get accountId(): QzoneId {
+        if (!this.#session)
+            throw new QzoneValidationError('当前 Session 缺少账号')
+        return this.#session.accountId
     }
 
     get cookieHeader(): string {
@@ -63,7 +65,7 @@ export class SessionState {
 
     getInfo(): SessionInfo {
         return {
-            accountId: this.accountId,
+            accountId: this.#session?.accountId ?? null,
             authenticated: this.#session !== null && this.gtk !== 0,
             gtkSource: this.#session
                 ? gtkSourceOf(this.#session.cookies)
@@ -118,7 +120,7 @@ export class SessionState {
 
     get #current(): SessionData {
         if (!this.#session) {
-            throw new QzoneAuthError('当前没有可导出的 Session')
+            throw new QzoneAuthError('当前没有可用的 Session')
         }
         return this.#session
     }

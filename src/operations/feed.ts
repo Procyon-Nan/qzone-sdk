@@ -117,7 +117,6 @@ export class FeedOperations {
 
     #targetId(scope: FeedScope, userId?: string): string {
         const accountId = this.session.accountId
-        if (!accountId) throw new QzoneValidationError('当前 Session 缺少账号')
         if (!['self', 'profile', 'friends'].includes(scope))
             throw new QzoneValidationError('动态列表 scope 无效')
         if (scope !== 'profile' && userId !== undefined)

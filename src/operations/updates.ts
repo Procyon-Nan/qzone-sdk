@@ -69,12 +69,11 @@ export class UpdateOperations {
     }
 
     async watch(
-        accountId: string | null,
+        accountId: string,
         options: WatchUpdatesOptions
     ): Promise<void> {
         const interval = milliseconds(options.intervalMs ?? 300_000)
         const reconcile = milliseconds(options.reconcileIntervalMs ?? 3_600_000)
-        if (!accountId) throw new QzoneValidationError('当前 Session 缺少账号')
         if (this.#controller)
             throw new QzoneValidationError('当前客户端已在监听空间更新')
         if (!this.#friends && !this.#interactions)

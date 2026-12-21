@@ -44,10 +44,9 @@ export async function uploadVideo(
     video: PreparedVideo,
     signal?: AbortSignal
 ) {
-    const uin = session.accountId
     const ticket = session.getCookie('p_skey')
-    if (!uin || !ticket)
-        throw new QzoneAuthError('视频上传需要空间账号和 p_skey')
+    const uin = session.accountId
+    if (!ticket) throw new QzoneAuthError('视频上传需要空间账号和 p_skey')
     const gtk = hash33(session.getCookie('skey') || ticket, 5381)
     const checksum = createHash('sha1').update(video.data).digest('hex')
     const control = videoUploadEndpoint(checksum)

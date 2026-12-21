@@ -157,9 +157,6 @@ export class MutationOperations {
     ): Promise<PostMutationResult> {
         const { post, signal } = normalizePostOptions(options)
         const accountId = this.#session.accountId
-        if (!accountId) {
-            throw new QzoneValidationError('当前 Session 缺少账号')
-        }
 
         let target = this.#posts.getCachedPost(post)
         if (post.authorId.trim() !== accountId) {
@@ -233,7 +230,7 @@ export class MutationOperations {
         }
 
         const comment = await verifyComment(
-            this.#session,
+            this.#session.accountId,
             this.#posts,
             toPostReference(target),
             content,
@@ -250,7 +247,7 @@ export class MutationOperations {
             receipt?.message,
             undefined,
             receipt?.id
-                ? { id: receipt.id, authorId: this.#session.accountId ?? '' }
+                ? { id: receipt.id, authorId: this.#session.accountId }
                 : undefined
         )
     }

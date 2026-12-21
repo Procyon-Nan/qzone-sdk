@@ -32,7 +32,6 @@ export function buildUrl(
             'Transport endpoint 必须使用 QQ HTTPS 域名'
         )
     }
-    if (!session.accountId) throw new QzoneAuthError('QQ 空间请求缺少 Session')
     const params = url.searchParams
     if (query) appendParameters(params, query)
     if (!params.has('g_tk')) {
@@ -75,7 +74,7 @@ function appendParameters(
 ): URLSearchParams {
     const preserve = target.size > 0
     for (const [key, value] of Object.entries(values)) {
-        if (value != null && !(preserve && target.has(key)))
+        if (value !== undefined && !(preserve && target.has(key)))
             target.append(key, String(value))
     }
     return target

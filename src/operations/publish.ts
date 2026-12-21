@@ -95,13 +95,9 @@ export class PublishOperations {
         sentAt: number
     ): Promise<PostMutationResult> {
         const accountId = this.#session.accountId
-        const reference =
-            accountId && postId
-                ? Object.freeze({ id: postId, authorId: accountId })
-                : undefined
-        if (!accountId) {
-            return mutationResult(fallback, message, reference)
-        }
+        const reference = postId
+            ? Object.freeze({ id: postId, authorId: accountId })
+            : undefined
 
         const post = await this.#verify(
             reference,

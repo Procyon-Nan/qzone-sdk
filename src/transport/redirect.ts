@@ -13,7 +13,7 @@ export function redirectTarget(
     response: TransportResponse,
     current: URL,
     redirects: number,
-    accountId: string | null
+    accountId: string
 ): URL | undefined {
     const context = { endpoint: endpoint.id, statusCode: response.status }
     const location = response.headers.get('location')

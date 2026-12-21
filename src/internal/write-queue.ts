@@ -26,18 +26,17 @@ export class WriteQueue {
             const onAbort = () => {
                 if (this.#pending.delete(queued)) reject(writeCancelled())
             }
+            const execute = async () => {
+                try {
+                    signal?.removeEventListener('abort', onAbort)
+                    if (signal?.aborted) throw writeCancelled()
+                    return await run()
+                } finally {
+                    this.#startNext()
+                }
+            }
             const queued: QueuedWrite = {
-                run: async () => {
-                    try {
-                        signal?.removeEventListener('abort', onAbort)
-                        if (signal?.aborted) throw writeCancelled()
-                        resolve(await run())
-                    } catch (error) {
-                        reject(error)
-                    } finally {
-                        this.#startNext()
-                    }
-                },
+                run: () => execute().then(resolve, reject),
                 cancel: () => {
                     signal?.removeEventListener('abort', onAbort)
                     reject(

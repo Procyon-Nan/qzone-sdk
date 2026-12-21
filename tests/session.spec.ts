@@ -47,7 +47,7 @@ it('validates account and time before replacing the bound session', async () => 
     ).rejects.toThrow(QzoneValidationError)
     expect(client.exportSession()).toEqual(before)
     client.clearSession()
-    expect(() => client.exportSession()).toThrow('当前没有可导出的 Session')
+    expect(() => client.exportSession()).toThrow('当前没有可用的 Session')
     await expect(client.updateSession(other)).rejects.toThrow(
         QzoneValidationError
     )

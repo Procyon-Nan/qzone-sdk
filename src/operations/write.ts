@@ -53,7 +53,7 @@ export class QzoneWriteApi {
         image: PreparedPublishImage,
         signal?: AbortSignal
     ): Promise<UploadedPhoto> {
-        const accountId = this.#requireAccountId()
+        const accountId = this.#session.accountId
         const skey =
             this.#session.getCookie('skey') ??
             this.#session.getCookie('p_skey') ??
@@ -104,7 +104,7 @@ export class QzoneWriteApi {
         videoIds: readonly string[],
         signal?: AbortSignal
     ): Promise<PublishReceipt> {
-        const accountId = this.#requireAccountId()
+        const accountId = this.#session.accountId
         try {
             const payload = await this.#transport.requestData(
                 publishPostEndpoint(accountId),
@@ -151,7 +151,7 @@ export class QzoneWriteApi {
         signal?: AbortSignal
     ): Promise<MutationReceipt> {
         const form = {
-            uin: this.#requireAccountId(),
+            uin: this.#session.accountId,
             hostUin: post.authorId,
             feedsType: 100,
             content,
@@ -206,7 +206,7 @@ export class QzoneWriteApi {
         liked: boolean,
         signal?: AbortSignal
     ): Promise<MutationReceipt> {
-        const accountId = this.#requireAccountId()
+        const accountId = this.#session.accountId
         const form = {
             unikey: post.action.unlikeKey,
             curkey: post.action.currentLikeKey,
@@ -242,7 +242,7 @@ export class QzoneWriteApi {
         createdAt: number,
         signal?: AbortSignal
     ): Promise<MutationReceipt> {
-        const accountId = this.#requireAccountId()
+        const accountId = this.#session.accountId
         return this.#requestMutation(
             deletePostEndpoint(accountId, post.id),
             {
@@ -293,14 +293,6 @@ export class QzoneWriteApi {
             }
             throw error
         }
-    }
-
-    #requireAccountId(): string {
-        const accountId = this.#session.accountId
-        if (!accountId) {
-            throw new QzoneValidationError('当前 Session 缺少账号')
-        }
-        return accountId
     }
 }
 

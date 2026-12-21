@@ -1,5 +1,4 @@
 import { QzoneNotFoundError } from '../errors.js'
-import type { SessionState } from '../session/session.js'
 import type {
     CommentReference,
     GetPostOptions,
@@ -15,7 +14,7 @@ const COMMENT_MATCH_WINDOW_MS = 5 * 60 * 1_000
 const VERIFICATION_DELAYS_MS = [0, 50, 150] as const
 
 export async function verifyComment(
-    session: SessionState,
+    accountId: string,
     posts: PostOperations,
     post: PostTarget,
     content: string,
@@ -24,10 +23,6 @@ export async function verifyComment(
     receiptId: string | null,
     sentAt: number
 ): Promise<QzoneComment | null> {
-    const accountId = session.accountId
-    if (!accountId) {
-        return null
-    }
     const latestAllowed = Date.now() + COMMENT_MATCH_WINDOW_MS
     const earliestAllowed = sentAt - COMMENT_MATCH_WINDOW_MS
     const expectedContent = content.trim()
