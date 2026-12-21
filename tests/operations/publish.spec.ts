@@ -5,7 +5,7 @@ import {
     QzoneValidationError
 } from '../../src/index.js'
 import { createFakeFetch, type FakeFetchStep } from '../support/fake-fetch.js'
-import { jsonResponse, textResponse } from '../support/fixtures.js'
+import { jsonResponse, textResponse, indexPage } from '../support/fixtures.js'
 
 function setup(steps: FakeFetchStep[]) {
     const { fetch, calls } = createFakeFetch(steps)
@@ -47,9 +47,6 @@ const post = (fid: string, summary = '') => ({
     summary,
     time: Math.floor(Date.now() / 1000)
 })
-const index = (vFeeds: unknown[]) =>
-    textResponse(`<script>window.shine0callback=function(){return "abc123";};
-var FrontPage={data:${JSON.stringify({ feedpage: { vFeeds, hasmore: 0 } })}};</script>`)
 const video = (vid: string) => ({
     video_info: {
         vid,
@@ -64,9 +61,9 @@ it('sends text unchanged and verifies only a unique no-ID match', async () => {
     const row = post('one', 'same text\n\nnext line')
     const { client, calls } = setup([
         jsonResponse({ code: 0, data: { message: 'ok' } }),
-        index([row]),
+        indexPage([row]),
         jsonResponse({ code: 0 }),
-        index([row, { ...row, fid: 'two' }])
+        indexPage([row, { ...row, fid: 'two' }])
     ])
     expect(await client.publishPost({ content })).toMatchObject({
         outcome: 'verified',
@@ -215,7 +212,7 @@ it('refuses to verify a video from cached list data or a different video ID', as
     const reference = { id: 'p', authorId: '10001' }
     const detail = post('p', 'caption')
     const { client } = setup([
-        index([row]),
+        indexPage([row]),
         ...videoUpload('v1'),
         jsonResponse({ tid: 'p' }),
         jsonResponse(detail),
@@ -241,9 +238,9 @@ it('uses read-only verification after cancellation or an uncertain HTTP response
             controller.abort()
             return jsonResponse({})
         },
-        index([post('cancelled', 'sent')]),
+        indexPage([post('cancelled', 'sent')]),
         textResponse('lost', { status: 502 }),
-        index([])
+        indexPage([])
     ])
     expect(
         await client.publishPost({ content: 'sent', signal: controller.signal })
@@ -261,7 +258,7 @@ it('cancels queued writes on close and waits for active verification', async () 
     })
     const { client, calls } = setup([
         () => pending,
-        index([]),
+        indexPage([]),
         jsonResponse(post('active', 'active'))
     ])
     const active = client.publishPost({ content: 'active' })

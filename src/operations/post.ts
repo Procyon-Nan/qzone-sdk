@@ -205,9 +205,8 @@ function protocolPostFromTarget(
         : parsed
     if (!location && post.key !== undefined && postIdentity(base) !== post.key)
         throw new QzoneValidationError('动态标识与定位引用不一致')
-    if (!isPublicPost(post)) {
-        return base
-    }
+    if (!isPublicPost(post)) return base
+    // 跨实例只补展示字段，写入所需的时间、点赞状态和评论必须来自当前实例的读取。
     return Object.freeze({
         ...base,
         authorNickname: post.author.nickname,
@@ -215,14 +214,10 @@ function protocolPostFromTarget(
             ? { authorAvatarUrl: post.author.avatarUrl }
             : {}),
         content: post.content,
-        createdAt: post.createdAt,
         likeCount: post.likeCount,
         commentCount: post.commentCount,
-        liked: post.liked,
         media: Object.freeze([...post.media]),
-        ...(post.share ? { share: Object.freeze({ ...post.share }) } : {}),
-        comments: Object.freeze([...post.comments]),
-        commentsComplete: post.commentsComplete
+        ...(post.share ? { share: Object.freeze({ ...post.share }) } : {})
     })
 }
 

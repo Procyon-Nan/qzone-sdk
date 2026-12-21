@@ -1,15 +1,10 @@
 import { QzoneParseError } from '../errors.js'
 import type { PreparedPublishImage } from './image.js'
-import { receiptRecords } from './payload.js'
+import { firstText, receiptRecords } from './payload.js'
 
 export interface UploadedPhoto {
     readonly picBo: string
     readonly richval: string
-}
-
-export interface PublishReceipt {
-    readonly postId: string | null
-    readonly message?: string
 }
 
 export function parseUploadedPhoto(
@@ -80,39 +75,6 @@ export function publishMediaForm(
             ? { pic_bo: groups.map(() => bo).join('\t'), pic_template: '' }
             : {})
     }
-}
-
-export function parsePublishReceipt(value: unknown): PublishReceipt {
-    const records = receiptRecords(value, 'post.publish')
-    if (records.length === 0) {
-        throw new QzoneParseError('动态发布响应格式异常', {
-            context: { endpoint: 'post.publish' }
-        })
-    }
-    const postId = firstText(records, ['fid', 'tid']) || null
-    const message = firstText(records, ['msg', 'message'])
-    return Object.freeze({
-        postId,
-        ...(message ? { message } : {})
-    })
-}
-
-function firstText(
-    records: readonly Readonly<Record<string, unknown>>[],
-    keys: readonly string[]
-): string {
-    for (const record of records) {
-        for (const key of keys) {
-            const value = record[key]
-            if (typeof value === 'string' || typeof value === 'number') {
-                const text = String(value).trim()
-                if (text) {
-                    return text
-                }
-            }
-        }
-    }
-    return ''
 }
 
 function extractPicBo(value: string): string {

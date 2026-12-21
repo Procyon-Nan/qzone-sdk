@@ -13,7 +13,7 @@ import type {
     PublishPostOptions,
     QzonePost
 } from '../types.js'
-import { UncertainTransportError } from '../transport/fetch-transport.js'
+import { mutationStatus, recentWrite } from './verification.js'
 import type { FeedOperations } from './feed.js'
 import type { PostOperations } from './post.js'
 import type { QzoneWriteApi } from './write.js'
@@ -21,25 +21,14 @@ import { prepareVideo } from './video-upload.js'
 
 const MAX_PUBLISH_IMAGES = 9
 const MAX_UPLOAD_CONCURRENCY = 5
-const POST_MATCH_WINDOW_MS = 5 * 60 * 1_000
 
 export class PublishOperations {
-    readonly #session: SessionState
-    readonly #write: QzoneWriteApi
-    readonly #feeds: FeedOperations
-    readonly #posts: PostOperations
-
     constructor(
-        session: SessionState,
-        write: QzoneWriteApi,
-        feeds: FeedOperations,
-        posts: PostOperations
-    ) {
-        this.#session = session
-        this.#write = write
-        this.#feeds = feeds
-        this.#posts = posts
-    }
+        private readonly session: SessionState,
+        private readonly write: QzoneWriteApi,
+        private readonly feeds: FeedOperations,
+        private readonly posts: PostOperations
+    ) {}
 
     async publishPost(
         options: NormalizedPublishOptions
@@ -50,71 +39,34 @@ export class PublishOperations {
         const videos = await Promise.all(options.videos.map(prepareVideo))
         const videoIds: string[] = []
         for (const video of videos) {
-            videoIds.push(await this.#write.uploadVideo(video, options.signal))
+            videoIds.push(await this.write.uploadVideo(video, options.signal))
         }
         const photos = await uploadAll(images, (image) =>
-            this.#write.uploadImage(image, options.signal)
+            this.write.uploadImage(image, options.signal)
         )
         const sentAt = Date.now()
 
-        try {
-            const receipt = await this.#write.publishPost(
-                options.content,
-                photos,
-                videoIds,
-                options.signal
-            )
-            return await this.#resolveResult(
-                'accepted',
-                receipt.postId,
-                receipt.message,
-                options,
-                videoIds,
-                sentAt
-            )
-        } catch (error) {
-            if (!(error instanceof UncertainTransportError)) {
-                throw error
-            }
-            return await this.#resolveResult(
-                'unknown',
-                null,
-                undefined,
-                options,
-                videoIds,
-                sentAt
-            )
-        }
-    }
-
-    async #resolveResult(
-        fallback: 'accepted' | 'unknown',
-        postId: string | null,
-        message: string | undefined,
-        options: NormalizedPublishOptions,
-        videoIds: readonly string[],
-        sentAt: number
-    ): Promise<PostMutationResult> {
-        const accountId = this.#session.accountId
-        const reference = postId
-            ? Object.freeze({ id: postId, authorId: accountId })
-            : undefined
-
-        const post = await this.#verify(
-            reference,
-            accountId,
-            options,
+        const receipt = await this.write.publishPost(
+            options.content,
+            photos,
             videoIds,
-            sentAt
+            options.signal
         )
-        return post
-            ? mutationResult('verified', message, undefined, post)
-            : mutationResult(fallback, message, reference)
+        const reference = receipt?.id
+            ? Object.freeze({
+                  id: receipt.id,
+                  authorId: this.session.accountId
+              })
+            : undefined
+        const post = await this.#verify(reference, options, videoIds, sentAt)
+        return Object.freeze({
+            ...mutationStatus(receipt, Boolean(post)),
+            ...(post ? { post } : reference ? { reference } : {})
+        })
     }
 
     async #verify(
         reference: PostReference | undefined,
-        accountId: string,
         options: NormalizedPublishOptions,
         videoIds: readonly string[],
         sentAt: number
@@ -123,37 +75,27 @@ export class PublishOperations {
             const expectedContent = normalizeTextWhitespace(options.content)
             let target = reference
             if (!target) {
-                const page = await this.#feeds.listFeeds({
+                const page = await this.feeds.listFeeds({
                     scope: 'self',
                     limit: 20
                 })
-                const latestAllowed = Date.now() + POST_MATCH_WINDOW_MS
-                const earliestAllowed = sentAt - POST_MATCH_WINDOW_MS
-                const matches = page.items.filter((post) => {
-                    if (
-                        post.authorId !== accountId ||
-                        post.content !== expectedContent ||
-                        (!videoIds.length &&
-                            post.media.length !== options.images.length) ||
-                        !post.createdAt
-                    ) {
-                        return false
-                    }
-                    const createdAt = Date.parse(post.createdAt)
-                    return (
-                        Number.isFinite(createdAt) &&
-                        createdAt >= earliestAllowed &&
-                        createdAt <= latestAllowed
-                    )
-                })
+                const recent = recentWrite(sentAt)
+                const matches = page.items.filter(
+                    (post) =>
+                        post.authorId === this.session.accountId &&
+                        post.content === expectedContent &&
+                        (videoIds.length > 0 ||
+                            post.media.length === options.images.length) &&
+                        recent(post.createdAt)
+                )
                 if (matches.length !== 1) return null
                 const match = matches[0]!
                 if (!videoIds.length) return match
                 target = match
             }
             if (!videoIds.length)
-                return await this.#posts.getPost({ post: target })
-            const post = await this.#posts.getPublishedDetail(target)
+                return await this.posts.getPost({ post: target })
+            const post = await this.posts.getPublishedDetail(target)
             if (!post || post.content !== expectedContent) return null
             const clips = post.media.filter((item) => item.kind === 'video')
             return post.media.filter((item) => item.kind === 'image').length ===
@@ -163,7 +105,7 @@ export class PublishOperations {
                 ? toPublicPost(post)
                 : null
         } catch {
-            // A verification failure must not make an already-sent write look retryable.
+            // 详情读取失败时保留发布回执。
             return null
         }
     }
@@ -225,18 +167,4 @@ async function uploadAll<T, R>(
     await Promise.all(Array.from({ length }, worker))
     if (failure) throw failure.cause
     return results
-}
-
-function mutationResult(
-    outcome: PostMutationResult['outcome'],
-    message?: string,
-    reference?: PostReference,
-    post?: QzonePost
-): PostMutationResult {
-    return Object.freeze({
-        outcome,
-        ...(message ? { message } : {}),
-        ...(reference ? { reference } : {}),
-        ...(post ? { post } : {})
-    })
 }

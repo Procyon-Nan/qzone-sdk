@@ -6,7 +6,7 @@ import {
     QzoneValidationError
 } from '../../src/index.js'
 import { createFakeFetch, type FakeFetchStep } from '../support/fake-fetch.js'
-import { jsonResponse, textResponse } from '../support/fixtures.js'
+import { jsonResponse, textResponse, profilePage } from '../support/fixtures.js'
 
 function album(subid = 'a', video = false) {
     return {
@@ -58,11 +58,6 @@ function page(comments = [root()], total = comments.length, combined = total) {
     const data = { total, cmt_reply_total: combined, comments }
     return textResponse(`callback(${JSON.stringify({ data })});`)
 }
-function profile(rows: unknown[]) {
-    const data = [{ data: {} }, { data: { vFeeds: rows, hasmore: 0 } }]
-    return textResponse(`<script>window.shine0callback=function(){return "abc123";};
-        var FrontPage={data:${JSON.stringify(data)}};</script>`)
-}
 function create(steps: FakeFetchStep[]) {
     const { fetch, calls } = createFakeFetch(steps)
     const client = new QzoneClient({
@@ -72,7 +67,7 @@ function create(steps: FakeFetchStep[]) {
     return { client, calls }
 }
 async function setup(steps: FakeFetchStep[], rows: unknown[] = [album()]) {
-    const { client, calls } = create([profile(rows), ...steps])
+    const { client, calls } = create([profilePage(rows), ...steps])
     const { items } = await client.listFeeds({
         scope: 'profile',
         userId: '10002'
@@ -99,7 +94,7 @@ it('keeps unbatched video locators and encodes the H5 parameters once', async ()
         coverurl: { 0: { url: 'https://qpic.cn/detail.jpg' } }
     }
     const { client, calls } = create([
-        profile([]),
+        profilePage([]),
         jsonResponse({
             data: { cell_id: row.id, cell_comm: row.comm, cell_video: video }
         }),
@@ -139,7 +134,7 @@ it('keeps unbatched video locators and encodes the H5 parameters once', async ()
 it('restores two batches from saved references even when detail omits the batch', async () => {
     const { items } = await setup([], [album(), album('b')])
     const { client, calls } = create([
-        profile([]),
+        profilePage([]),
         detail(''),
         page(),
         detail('b'),

@@ -1,4 +1,4 @@
-import { albumTopic } from '../protocol/types.js'
+import { albumTopic, type ProtocolPost } from '../protocol/types.js'
 import {
     QzoneParseError,
     QzoneRequestError,
@@ -16,12 +16,10 @@ import type { PreparedPublishImage } from '../protocol/image.js'
 import {
     parseMutationReceipt,
     type MutationReceipt
-} from '../protocol/mutation.js'
+} from '../protocol/payload.js'
 import {
     publishMediaForm,
-    parsePublishReceipt,
     parseUploadedPhoto,
-    type PublishReceipt,
     type UploadedPhoto
 } from '../protocol/publish.js'
 import type { SessionState } from '../session/session.js'
@@ -31,32 +29,32 @@ import {
     UncertainTransportError
 } from '../transport/fetch-transport.js'
 import { parseResponseData } from '../transport/response.js'
-import type { TransportEndpoint } from '../transport/types.js'
-import type { ProtocolPost } from '../protocol/types.js'
+import { isRedirectStatus } from '../transport/redirect.js'
+import type {
+    TransportEndpoint,
+    TransportParameters
+} from '../transport/types.js'
 
 import { uploadVideo, type PreparedVideo } from './video-upload.js'
 
 export class QzoneWriteApi {
-    readonly #session: SessionState
-    readonly #transport: FetchTransport
-
-    constructor(session: SessionState, transport: FetchTransport) {
-        this.#session = session
-        this.#transport = transport
-    }
+    constructor(
+        private readonly session: SessionState,
+        private readonly transport: FetchTransport
+    ) {}
 
     uploadVideo(video: PreparedVideo, signal?: AbortSignal) {
-        return uploadVideo(this.#transport, this.#session, video, signal)
+        return uploadVideo(this.transport, this.session, video, signal)
     }
 
     async uploadImage(
         image: PreparedPublishImage,
         signal?: AbortSignal
     ): Promise<UploadedPhoto> {
-        const accountId = this.#session.accountId
-        const skey = this.#session.getCookie('skey')
-        const privateSkey = this.#session.getCookie('p_skey')
-        const payload = await this.#transport.requestData(
+        const accountId = this.session.accountId
+        const skey = this.session.getCookie('skey')
+        const privateSkey = this.session.getCookie('p_skey')
+        const payload = await this.transport.requestData(
             imageUploadEndpoint(accountId),
             {
                 form: {
@@ -66,7 +64,7 @@ export class QzoneWriteApi {
                     zzpaneluin: accountId,
                     p_uin: accountId,
                     p_skey: privateSkey ?? skey ?? '',
-                    qzonetoken: this.#session.getToken(accountId) ?? '',
+                    qzonetoken: this.session.getToken(accountId) ?? '',
                     uploadtype: 1,
                     albumtype: 7,
                     exttype: 0,
@@ -81,7 +79,7 @@ export class QzoneWriteApi {
                     backUrls:
                         'http://upbak.photo.qzone.qq.com/cgi-bin/upload/cgi_upload_image,' +
                         'http://119.147.64.75/cgi-bin/upload/cgi_upload_image',
-                    url: `https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image?g_tk=${this.#session.gtk}`,
+                    url: `https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image?g_tk=${this.session.gtk}`,
                     base64: 1,
                     picfile: image.data.toString('base64'),
                     qzreferrer: `https://user.qzone.qq.com/${accountId}`
@@ -92,60 +90,43 @@ export class QzoneWriteApi {
         return parseUploadedPhoto(payload, image)
     }
 
-    async publishPost(
+    publishPost(
         content: string,
         photos: readonly UploadedPhoto[],
         videoIds: readonly string[],
         signal?: AbortSignal
-    ): Promise<PublishReceipt> {
-        const accountId = this.#session.accountId
-        try {
-            const payload = await this.#transport.requestData(
-                publishPostEndpoint(accountId),
-                {
-                    form: {
-                        syn_tweet_verson: 1,
-                        paramstr: 1,
-                        who: 1,
-                        con: content,
-                        feedversion: 1,
-                        ver: 1,
-                        ugc_right: 1,
-                        to_sign: 0,
-                        hostuin: accountId,
-                        code_version: 1,
-                        ...publishMediaForm(accountId, photos, videoIds),
-                        issyncweibo: 0,
-                        format: 'json',
-                        qzreferrer: `https://user.qzone.qq.com/${accountId}`
-                    },
-                    signal
-                }
-            )
-            return parsePublishReceipt(payload)
-        } catch (error) {
-            if (
-                error instanceof QzoneParseError ||
-                (error instanceof QzoneRequestError &&
-                    (error.context?.statusCode ?? 0) >= 500)
-            ) {
-                throw new UncertainTransportError('动态发布结果无法确认', {
-                    cause: error,
-                    context: { endpoint: 'post.publish' }
-                })
-            }
-            throw error
-        }
+    ) {
+        const accountId = this.session.accountId
+        return this.#submit(
+            publishPostEndpoint(accountId),
+            {
+                syn_tweet_verson: 1,
+                paramstr: 1,
+                who: 1,
+                con: content,
+                feedversion: 1,
+                ver: 1,
+                ugc_right: 1,
+                to_sign: 0,
+                hostuin: accountId,
+                code_version: 1,
+                ...publishMediaForm(accountId, photos, videoIds),
+                issyncweibo: 0,
+                format: 'json',
+                qzreferrer: `https://user.qzone.qq.com/${accountId}`
+            },
+            signal
+        )
     }
 
-    async comment(
+    comment(
         post: ProtocolPost,
         content: string,
         replyTo?: CommentReference,
         signal?: AbortSignal
-    ): Promise<MutationReceipt> {
+    ) {
         const form = {
-            uin: this.#session.accountId,
+            uin: this.session.accountId,
             hostUin: post.authorId,
             feedsType: 100,
             content,
@@ -166,7 +147,7 @@ export class QzoneWriteApi {
             const target = post.action.albumComments
             if (!target)
                 throw new QzoneValidationError('无法确定相册动态的评论主题')
-            return this.#requestMutation(
+            return this.#submit(
                 albumCommentWriteEndpoint(post.authorId, Boolean(replyTo)),
                 {
                     ...form,
@@ -179,7 +160,7 @@ export class QzoneWriteApi {
                 signal
             )
         }
-        return this.#requestMutation(
+        return this.#submit(
             commentEndpoint(post.authorId, post.id, Boolean(replyTo)),
             {
                 ...form,
@@ -195,12 +176,8 @@ export class QzoneWriteApi {
         )
     }
 
-    async setLike(
-        post: ProtocolPost,
-        liked: boolean,
-        signal?: AbortSignal
-    ): Promise<MutationReceipt> {
-        const accountId = this.#session.accountId
+    async setLike(post: ProtocolPost, liked: boolean, signal?: AbortSignal) {
+        const accountId = this.session.accountId
         const form = {
             unikey: post.action.unlikeKey,
             curkey: post.action.currentLikeKey,
@@ -220,24 +197,22 @@ export class QzoneWriteApi {
             format: 'purejson',
             qzreferrer: postReferer(post)
         }
-        const endpoints = likePostEndpoints(post.authorId, post.id, liked)
+        const [proxy, direct] = likePostEndpoints(post.authorId, post.id, liked)
         try {
-            return await this.#requestMutation(endpoints[0]!, form, signal)
+            return await this.#submit(proxy, form, signal)
         } catch (error) {
-            if (!isDefinitelyUnavailable(error)) {
-                throw error
-            }
-            return this.#requestMutation(endpoints[1]!, form, signal)
+            const status =
+                error instanceof QzoneRequestError
+                    ? error.context?.statusCode
+                    : undefined
+            if (status !== 404 && status !== 405) throw error
+            return this.#submit(direct, form, signal)
         }
     }
 
-    async deletePost(
-        post: ProtocolPost,
-        createdAt: number,
-        signal?: AbortSignal
-    ): Promise<MutationReceipt> {
-        const accountId = this.#session.accountId
-        return this.#requestMutation(
+    deletePost(post: ProtocolPost, createdAt: number, signal?: AbortSignal) {
+        const accountId = this.session.accountId
+        return this.#submit(
             deletePostEndpoint(accountId, post.id),
             {
                 uin: accountId,
@@ -256,34 +231,35 @@ export class QzoneWriteApi {
         )
     }
 
-    async #requestMutation(
+    async #submit(
         endpoint: TransportEndpoint,
-        form: NonNullable<Parameters<FetchTransport['request']>[1]>['form'],
+        form: TransportParameters,
         signal?: AbortSignal
-    ): Promise<MutationReceipt> {
+    ): Promise<MutationReceipt | undefined> {
         try {
-            const response = await this.#transport.request(endpoint, {
+            const response = await this.transport.request(endpoint, {
                 form,
                 signal
             })
-            if (response.status >= 300 && response.status < 400) {
-                return Object.freeze({ id: null })
-            }
+            if (isRedirectStatus(response.status)) return { id: null }
             return parseMutationReceipt(
                 parseResponseData(response.text, endpoint.id),
                 endpoint.id
             )
         } catch (error) {
+            // 仅最终写入可转为无回执并继续只读核验，上传失败仍应立即抛出。
             if (
                 error instanceof UncertainTransportError ||
-                error instanceof QzoneParseError ||
-                (error instanceof QzoneRequestError &&
-                    isUncertainStatus(error.context?.statusCode ?? 0))
-            ) {
-                throw new UncertainTransportError('写操作结果无法确认', {
-                    cause: error,
-                    context: { endpoint: endpoint.id }
-                })
+                error instanceof QzoneParseError
+            )
+                return undefined
+            if (error instanceof QzoneRequestError) {
+                const status = error.context?.statusCode
+                if (
+                    status &&
+                    ((status >= 300 && status < 400) || status >= 500)
+                )
+                    return undefined
             }
             throw error
         }
@@ -292,15 +268,4 @@ export class QzoneWriteApi {
 
 function postReferer(post: ProtocolPost): string {
     return `https://user.qzone.qq.com/${post.authorId}/mood/${post.id}`
-}
-
-function isDefinitelyUnavailable(error: unknown): boolean {
-    return (
-        error instanceof QzoneRequestError &&
-        [404, 405].includes(error.context?.statusCode ?? 0)
-    )
-}
-
-function isUncertainStatus(status: number): boolean {
-    return (status >= 300 && status < 400) || status >= 500
 }

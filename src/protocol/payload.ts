@@ -1,4 +1,8 @@
-import { QzoneAuthError, QzoneRequestError } from '../errors.js'
+import {
+    QzoneAuthError,
+    QzoneParseError,
+    QzoneRequestError
+} from '../errors.js'
 import { asRecord, firstValue, toText, type ProtocolRecord } from './value.js'
 
 const AUTH_MESSAGE = /登录|失效|skey|g_tk|cookie|expired|login/iu
@@ -21,7 +25,10 @@ export function receiptRecords(
     endpoint: string
 ): readonly ProtocolRecord[] {
     const root = asRecord(value)
-    if (!root) return []
+    if (!root || !Object.keys(root).length)
+        throw new QzoneParseError('写操作响应缺少回执', {
+            context: { endpoint }
+        })
     const records = [root]
     let data = assertPayloadSuccess(root, endpoint)
     while (data) {
@@ -30,6 +37,43 @@ export function receiptRecords(
         data = asRecord(data.data)
     }
     return records
+}
+
+export interface MutationReceipt {
+    readonly id: string | null
+    readonly message?: string
+}
+
+export function parseMutationReceipt(
+    value: unknown,
+    endpoint: string
+): MutationReceipt {
+    const records = receiptRecords(value, endpoint)
+    const keys =
+        endpoint === 'post.publish'
+            ? ['fid', 'tid']
+            : ['commentid', 'commentId']
+    const id = firstText(records, keys)
+    const message = firstText(records, ['msg', 'message'])
+    return { id: id && id !== '0' ? id : null, ...(message ? { message } : {}) }
+}
+
+export function firstText(
+    records: readonly ProtocolRecord[],
+    keys: readonly string[]
+): string {
+    for (const record of records) {
+        for (const key of keys) {
+            const value = record[key]
+            if (typeof value === 'string' || typeof value === 'number') {
+                const text = String(value).trim()
+                if (text) {
+                    return text
+                }
+            }
+        }
+    }
+    return ''
 }
 
 function assertStatus(record: ProtocolRecord, endpoint: string): void {

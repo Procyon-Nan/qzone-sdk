@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { QzoneClient, QzoneParseError } from '../../src/index.js'
 import { createFakeFetch, type FakeFetchStep } from '../support/fake-fetch.js'
-import { jsonResponse, textResponse } from '../support/fixtures.js'
+import { jsonResponse, feedPage, indexPage } from '../support/fixtures.js'
 
 const counts = (active_cnt: number, passive_cnt: number) =>
     jsonResponse({ data: { active_cnt, passive_cnt } })
@@ -37,16 +37,6 @@ const post = (fid: string, age = 0, hostuin = '10002') => ({
     time: time + age,
     hostuin
 })
-const page = (vFeeds: unknown[], attachinfo = '') => ({
-    vFeeds,
-    attachinfo,
-    hasmore: attachinfo ? 1 : 0
-})
-const index = (items: unknown[], cursor = '') =>
-    textResponse(`<script>
-    window.shine0callback = function () { return "abc123"; };
-    var FrontPage = { data: ${JSON.stringify({ feedpage: page(items, cursor) })} };
-</script>`)
 
 afterEach(() => vi.useRealTimers())
 
@@ -54,12 +44,12 @@ it('reconciles across pages without replaying old, duplicate or own posts', asyn
     vi.useFakeTimers()
     const old = post('old')
     const { client, calls } = setup([
-        index([old], 'unused'),
+        indexPage([old], 'unused'),
         counts(0, 0),
-        index([post('self', 2, '10001'), post('b', 1)], 'more'),
-        jsonResponse({ data: page([post('b', 1), post('a'), old]) }),
+        indexPage([post('self', 2, '10001'), post('b', 1)], 'more'),
+        jsonResponse({ data: feedPage([post('b', 1), post('a'), old]) }),
         counts(1, 0),
-        index([post('b', 1), old])
+        indexPage([post('b', 1), old])
     ])
     const ids: string[] = []
     const off = client.on('friend-post', ({ post }) => {
@@ -97,9 +87,11 @@ it('retries consumed notifications and verifies each comment once from a shared 
     vi.useFakeTimers()
     const latest = notice('reply', 6, 2, 10003)
     const first = jsonResponse({
-        data: page([latest, notice('like', 4, 2)], 'next')
+        data: feedPage([latest, notice('like', 4, 2)], 'next')
     })
-    const next = jsonResponse({ data: page([latest, notice('comment', 5, 1)]) })
+    const next = jsonResponse({
+        data: feedPage([latest, notice('comment', 5, 1)])
+    })
     const root = {
         tid: 'root',
         uin: 10002,
@@ -111,7 +103,7 @@ it('retries consumed notifications and verifies each comment once from a shared 
         ]
     }
     const { client, calls } = setup([
-        jsonResponse({ data: page([notice('old', 4, 0)]) }),
+        jsonResponse({ data: feedPage([notice('old', 4, 0)]) }),
         counts(0, 2),
         first,
         next,

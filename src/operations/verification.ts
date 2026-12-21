@@ -1,7 +1,8 @@
 import { QzoneNotFoundError } from '../errors.js'
+import type { MutationReceipt } from '../protocol/payload.js'
+import { delay } from '../transport/abort.js'
 import type {
     CommentReference,
-    GetPostOptions,
     PostReference,
     PostTarget,
     QzoneComment,
@@ -10,74 +11,63 @@ import type {
 import type { PostOperations } from './post.js'
 import type { FeedOperations } from './feed.js'
 
-const COMMENT_MATCH_WINDOW_MS = 5 * 60 * 1_000
-const VERIFICATION_DELAYS_MS = [0, 50, 150] as const
+const MATCH_WINDOW_MS = 5 * 60 * 1_000
 
-export async function verifyComment(
-    accountId: string,
-    posts: PostOperations,
-    post: PostTarget,
-    content: string,
-    threadRoot: CommentReference | null,
-    replyToUserId: string | null,
-    receiptId: string | null,
-    sentAt: number
-): Promise<QzoneComment | null> {
-    const latestAllowed = Date.now() + COMMENT_MATCH_WINDOW_MS
-    const earliestAllowed = sentAt - COMMENT_MATCH_WINDOW_MS
-    const expectedContent = content.trim()
-    const matches = (comment: QzoneComment) => {
-        if (
-            (receiptId !== null && comment.id !== receiptId) ||
-            comment.author.id !== accountId ||
-            comment.content !== expectedContent ||
-            !comment.createdAt
-        ) {
-            return false
-        }
-        if (threadRoot) {
-            if (
-                comment.kind !== 'reply' ||
-                comment.threadRoot?.id !== threadRoot.id ||
-                comment.threadRoot.authorId !== threadRoot.authorId ||
-                (replyToUserId !== null &&
-                    comment.replyToUser?.id !== replyToUserId)
-            ) {
-                return false
-            }
-        } else if (comment.kind !== 'comment') {
-            return false
-        }
-        const createdAt = Date.parse(comment.createdAt)
-        return (
-            Number.isFinite(createdAt) &&
-            createdAt >= earliestAllowed &&
-            createdAt <= latestAllowed
-        )
-    }
-    return verifyPost(posts, { post, comments: 'all' }, (value) => {
-        const found = value.comments.filter(matches)
-        return found.length === 1 ? found[0] : undefined
-    })
+export function mutationStatus(
+    receipt: MutationReceipt | undefined,
+    verified: boolean
+) {
+    return {
+        outcome: verified ? 'verified' : receipt ? 'accepted' : 'unknown',
+        ...(receipt?.message ? { message: receipt.message } : {})
+    } as const
 }
 
-async function verifyPost<T>(
-    posts: PostOperations,
-    request: GetPostOptions,
-    select: (post: QzonePost) => T | undefined
-): Promise<T | null> {
-    for (const delayMs of VERIFICATION_DELAYS_MS) {
-        if (delayMs > 0) {
-            await wait(delayMs)
-        }
-        try {
-            const match = select(await posts.getPost(request))
-            if (match !== undefined) return match
-        } catch {
-            // Verification never makes an already-sent write retryable.
-        }
+export function recentWrite(sentAt: number) {
+    const earliest = sentAt - MATCH_WINDOW_MS
+    const latest = Date.now() + MATCH_WINDOW_MS
+    return (createdAt: string | null) => {
+        if (!createdAt) return false
+        const time = Date.parse(createdAt)
+        return time >= earliest && time <= latest
     }
-    return null
+}
+
+export function verifyComment(
+    posts: PostOperations,
+    post: PostTarget,
+    expected: {
+        authorId: string
+        content: string
+        threadRoot?: CommentReference
+        replyToUserId?: string
+        id?: string | null
+        sentAt: number
+    }
+) {
+    const recent = recentWrite(expected.sentAt)
+    const { authorId, content, threadRoot, replyToUserId, id } = expected
+    function matches(comment: QzoneComment) {
+        if (
+            (id && comment.id !== id) ||
+            comment.author.id !== authorId ||
+            comment.content !== content ||
+            !recent(comment.createdAt)
+        )
+            return false
+        if (!threadRoot) return comment.kind === 'comment'
+        return (
+            comment.kind === 'reply' &&
+            comment.threadRoot?.id === threadRoot.id &&
+            comment.threadRoot.authorId === threadRoot.authorId &&
+            (!replyToUserId || comment.replyToUser?.id === replyToUserId)
+        )
+    }
+    return verify(async () => {
+        const detail = await posts.getPost({ post, comments: 'all' })
+        const found = detail.comments.filter(matches)
+        if (found.length === 1) return found[0]
+    })
 }
 
 export async function verifyLike(
@@ -85,47 +75,43 @@ export async function verifyLike(
     feeds: FeedOperations,
     post: PostReference & { readonly key: string },
     liked: boolean
-): Promise<QzonePost | null> {
-    const detail = await verifyPost(posts, { post }, (value) =>
-        value.liked === liked ? value : undefined
-    )
-    if (detail) {
-        return detail
-    }
-
+): Promise<QzonePost | undefined> {
+    const detail = await verify(async () => {
+        const value = await posts.getPost({ post })
+        if (value.liked === liked) return value
+    })
+    if (detail) return detail
     try {
         const page = await feeds.listFeeds({ scope: 'friends', limit: 20 })
-        return (
-            page.items.find(
-                (value) => value.key === post.key && value.liked === liked
-            ) ?? null
+        return page.items.find(
+            (value) => value.key === post.key && value.liked === liked
         )
     } catch {
-        // Verification never makes an already-sent write retryable.
-        return null
+        return undefined
     }
 }
 
-export async function verifyDeleted(
-    posts: PostOperations,
-    post: PostTarget
-): Promise<boolean> {
-    for (const delayMs of VERIFICATION_DELAYS_MS) {
-        if (delayMs > 0) {
-            await wait(delayMs)
-        }
+export function verifyDeleted(posts: PostOperations, post: PostTarget) {
+    return verify(async () => {
         try {
             await posts.getPost({ post })
         } catch (error) {
-            if (error instanceof QzoneNotFoundError) {
-                return true
-            }
-            return false
+            return error instanceof QzoneNotFoundError
         }
-    }
-    return false
+    })
 }
 
-function wait(delayMs: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, delayMs))
+// 最终写请求已经发出。只重试读取，保留回执供调用方判断结果。
+async function verify<T>(
+    read: () => Promise<T | undefined>
+): Promise<T | undefined> {
+    for (const ms of [0, 50, 150]) {
+        if (ms) await delay(ms)
+        try {
+            const match = await read()
+            if (match !== undefined) return match
+        } catch {
+            continue
+        }
+    }
 }

@@ -171,14 +171,14 @@ export class QzoneClient {
     /** 点赞动态；目标已经处于点赞状态时返回 `already-applied`。 */
     like(options: LikeOptions): Promise<LikeMutationResult> {
         return this.#writes.run(options?.signal, () =>
-            this.#mutations.like(options)
+            this.#mutations.setLike(options, true)
         )
     }
 
     /** 取消点赞；目标已经处于未点赞状态时返回 `already-applied`。 */
     unlike(options: UnlikeOptions): Promise<LikeMutationResult> {
         return this.#writes.run(options?.signal, () =>
-            this.#mutations.unlike(options)
+            this.#mutations.setLike(options, false)
         )
     }
 

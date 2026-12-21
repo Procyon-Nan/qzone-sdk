@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest'
 import { QzoneAuthError, QzoneRequestError } from '../../src/errors.js'
-import { parseMutationReceipt } from '../../src/protocol/mutation.js'
-import { assertPayloadSuccess } from '../../src/protocol/payload.js'
+import {
+    assertPayloadSuccess,
+    parseMutationReceipt
+} from '../../src/protocol/payload.js'
 
 it('checks nested status before reading a receipt, ignoring deeper business fields', () => {
     expect(() =>

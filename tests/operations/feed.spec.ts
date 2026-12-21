@@ -12,6 +12,9 @@ import {
 import { createFakeFetch, type FakeFetchStep } from '../support/fake-fetch.js'
 import {
     jsonResponse,
+    feedPage,
+    indexPage,
+    profilePage,
     textResponse,
     shareCard,
     shareListPost
@@ -20,21 +23,6 @@ import {
 const target = { id: 'target', authorId: '10002' }
 const profile = { scope: 'profile', userId: target.authorId, limit: 1 } as const
 const row = { fid: target.id, hostuin: target.authorId }
-const page = (vFeeds: unknown[], attachinfo = '') => ({
-    vFeeds,
-    attachinfo,
-    hasmore: Boolean(attachinfo)
-})
-function front(data: unknown, token: string) {
-    return textResponse(`<script>
-        window.shine0callback = function () { return "${token}"; };
-        var FrontPage = { data: ${JSON.stringify(data)} };
-    </script>`)
-}
-const index = (items: unknown[], cursor = '') =>
-    front({ feedpage: page(items, cursor) }, 'abc123')
-const user = (items: unknown[], cursor = '') =>
-    front([{ data: {} }, { data: page(items, cursor) }], 'def456')
 const redirect = (location = 'https://user.qzone.qq.com/10001') =>
     textResponse('', { status: 302, headers: { location } })
 const missing = () => textResponse('', { status: 404 })
@@ -59,10 +47,10 @@ it('follows long backend cursors, deduplicates posts and drains a cyclic page', 
         userinfo: { user: { uin: 10002, nickname: '好友' } }
     }
     const { client, calls } = setup([
-        index([{ fid: 'no-author' }, first], long),
-        jsonResponse({ data: page([first, { ...row, fid: 'b' }], 'next') }),
+        indexPage([{ fid: 'no-author' }, first], long),
+        jsonResponse({ data: feedPage([first, { ...row, fid: 'b' }], 'next') }),
         jsonResponse({
-            data: page(
+            data: feedPage(
                 [
                     { ...row, fid: 'c' },
                     { ...row, fid: 'd' }
@@ -97,8 +85,8 @@ it('follows long backend cursors, deduplicates posts and drains a cyclic page', 
 
 it('binds profile cursors to the client, session and target', async () => {
     const { client, calls } = setup([
-        user([{ fid: 'one' }], 'next'),
-        jsonResponse({ data: page([{ fid: 'two' }], 'next') })
+        profilePage([{ fid: 'one' }], 'next'),
+        jsonResponse({ data: feedPage([{ fid: 'two' }], 'next') })
     ])
     const first = await client.listFeeds(profile)
     expect(first.items[0]?.authorId).toBe(profile.userId)
@@ -136,10 +124,10 @@ it('binds profile cursors to the client, session and target', async () => {
 })
 
 it('restores a saved share and chooses H5 detail on a fresh client', async () => {
-    const { client } = setup([user([shareListPost()])])
+    const { client } = setup([profilePage([shareListPost()])])
     const { items } = await client.listFeeds(profile)
     const fresh = setup([
-        user([]),
+        profilePage([]),
         jsonResponse({ data: { cell_id: { cellid: 'share-1' } } })
     ])
     const detail = await fresh.client.getPost({
@@ -210,7 +198,9 @@ it('retains complete detail comments when a later feed only carries a preview', 
     }
     const { client, calls } = setup([
         jsonResponse({ ...row, cmtnum: 1, commentlist: [root] }),
-        user([{ ...row, commentlist: [{ tid: 'preview', uin: '30004' }] }]),
+        profilePage([
+            { ...row, commentlist: [{ tid: 'preview', uin: '30004' }] }
+        ]),
         jsonResponse({ data: { commentId: 'new' } }),
         jsonResponse({
             ...row,
@@ -239,7 +229,7 @@ it.each(['10001', '10002'])(
         const self = authorId === '10001'
         const { client, calls, events } = setup([
             forbidden(),
-            self ? index([]) : user([]),
+            self ? indexPage([]) : profilePage([]),
             jsonResponse({
                 data: [
                     { fid: 'neighbor' },
@@ -272,7 +262,7 @@ it.each(['10001', '10002'])(
 
 it('maps only detail 404 and deleted-post receipts, never a token-page 404', async () => {
     const { client, calls } = setup([
-        user([{ ...row, appid: 202 }]),
+        profilePage([{ ...row, appid: 202 }]),
         missing(),
         jsonResponse({ code: -8 })
     ])
@@ -303,7 +293,7 @@ it('maps only detail 404 and deleted-post receipts, never a token-page 404', asy
 
 it('rejects invalid feed options and unrelated details', async () => {
     const neighbor = jsonResponse({ data: [{ fid: 'neighbor' }] })
-    const { client, calls } = setup([neighbor, user([]), neighbor])
+    const { client, calls } = setup([neighbor, profilePage([]), neighbor])
     await expect(
         client.listFeeds({ scope: 'self', limit: 21 })
     ).rejects.toBeInstanceOf(QzoneValidationError)
@@ -327,7 +317,7 @@ it('waits for an issued read before clearing instance state on close', async () 
     expect(() => client.clearSession()).toThrow(QzoneValidationError)
     const closing = client.close()
     expect(client.getSessionInfo().accountId).toBe('10001')
-    finish(index([row]))
+    finish(indexPage([row]))
     await expect(reading).resolves.toMatchObject({ items: [{ id: target.id }] })
     await closing
     expect(client.getSessionInfo().accountId).toBeNull()
@@ -348,7 +338,7 @@ it('resolves a player through the video index only when reading detail', async (
     }
     const link = 'https://example.test/found.mp4'
     const { client, calls } = setup([
-        index([clip]),
+        indexPage([clip]),
         jsonResponse(clip),
         jsonResponse({
             data: {
@@ -368,4 +358,28 @@ it('resolves a player through the video index only when reading detail', async (
         link
     ])
     expect(new URL(calls[3]!.url).searchParams.get('start')).toBe('50')
+})
+
+it('only recommends p_skey for a legacy login refusal without that cookie', async () => {
+    for (const credential of ['skey', 'p_skey']) {
+        const { fetch, calls } = createFakeFetch([
+            jsonResponse({ code: -3000, message: '请先登录空间' })
+        ])
+        const client = new QzoneClient({
+            session: { cookies: `uin=o10001; ${credential}=secret` },
+            fetch
+        })
+        const request = client.getPost({
+            post: { id: 'post', authorId: '10001' }
+        })
+        await expect(request).rejects.toMatchObject({
+            code: 'QZONE_AUTH',
+            context: { endpoint: 'post.detail.legacy', serviceCode: -3000 },
+            message:
+                credential === 'skey'
+                    ? expect.stringContaining('p_skey')
+                    : '请先登录空间'
+        })
+        expect(calls).toHaveLength(1)
+    }
 })

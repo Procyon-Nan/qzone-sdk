@@ -42,7 +42,6 @@ qzone-sdk/
 │   │   ├── post.ts         # 动态详情、回退与列表字段补全
 │   │   ├── publish.ts      # 图片上传并发、发布与结果验证编排
 │   │   ├── read.ts         # QQ 空间只读端点请求与响应校验
-│   │   ├── references.ts   # 写操作目标的缓存、详情与列表补全
 │   │   ├── update-scan.ts  # 增量分页、跨轮续读与同秒去重
 │   │   ├── updates.ts      # 事件订阅、按需检查和评论详情核对
 │   │   ├── video-upload.ts # MP4 校验和 H5 分片上传
@@ -57,13 +56,12 @@ qzone-sdk/
 │   │   ├── image.ts        # 发布媒体快照、图片签名与尺寸校验
 │   │   ├── media-url.ts    # 媒体 URL、类型和图片身份辅助
 │   │   ├── media.ts        # 图片、视频、音频和文件归一化
-│   │   ├── mutation.ts     # 社交写操作响应归一化
 │   │   ├── page.ts         # index/profile HTML Feed 与 Token 提取
-│   │   ├── payload.ts      # QQ 响应状态和 data 容器辅助
+│   │   ├── payload.ts      # QQ 响应状态、数据容器与写操作回执
 │   │   ├── post-fields.ts  # 动态标识、作者和正文字段提取
 │   │   ├── post.ts         # 内部动态解析与详情合并
 │   │   ├── share.ts        # 移动端外链分享卡片解析
-│   │   ├── publish.ts      # 图片上传与动态发布响应解析
+│   │   ├── publish.ts      # 图片上传回执与动态发布表单
 │   │   ├── time.ts         # QQ 时间字段与 ISO 时间归一化
 │   │   ├── types.ts        # 内部协议动态与动作元数据契约
 │   │   ├── updates.ts      # 未读计数与互动通知解析
@@ -99,7 +97,6 @@ qzone-sdk/
 │   │   ├── feed.spec.ts    # 三类 Feed、回退、分页与详情集成测试
 │   │   ├── album-comments.spec.ts # 相册评论定位、游标分页、跨客户端恢复与目标隔离测试
 │   │   ├── mutation.spec.ts # 评论、点赞、删除和故障语义测试
-│   │   ├── mood-auth.spec.ts # 说说读取鉴权提示及凭据来源测试
 │   │   ├── updates.spec.ts # 计数、跨页补查与通知定位测试
 │   │   └── publish.spec.ts # 上传、发布、验证及不确定结果测试
 │   ├── protocol/
