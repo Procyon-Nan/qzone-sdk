@@ -1,5 +1,6 @@
 import { QzoneRequestError, QzoneValidationError } from '../errors.js'
 import { serializeReplyDisplayMarker } from '../protocol/comment.js'
+import { normalizeTextWhitespace } from '../protocol/html.js'
 import {
     postIdentity,
     toPostReference,
@@ -117,18 +118,14 @@ export class MutationOperations {
             signal
         )
         const authorId = this.session.accountId
-        const comment = await verifyComment(
-            this.posts,
-            toPostReference(target),
-            {
-                authorId,
-                content: content.trim(),
-                threadRoot,
-                replyToUserId,
-                id: receipt?.id,
-                sentAt
-            }
-        )
+        const comment = await verifyComment(this.posts, target, {
+            authorId,
+            content: normalizeTextWhitespace(content),
+            threadRoot,
+            replyToUserId,
+            id: receipt?.id,
+            sentAt
+        })
         const status = mutationStatus(receipt, Boolean(comment))
         if (comment) return Object.freeze({ ...status, comment })
         return Object.freeze({

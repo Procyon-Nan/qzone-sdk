@@ -49,9 +49,15 @@ it('uses profile action fields after a missing detail, then matches the receipt 
         textResponse('', { status: 404 }),
         profilePage([share]),
         jsonResponse({ data: { commentid: 'new' } }),
-        detail({ ...share, comments: [comment('duplicate'), comment('new')] })
+        detail({
+            ...share,
+            comments: [
+                comment('duplicate'),
+                comment('new', '10001', '正文 第二行')
+            ]
+        })
     )
-    const content = '  正文\n'
+    const content = '  正文  第二行\n'
     expect(await client.comment({ post, content })).toMatchObject({
         outcome: 'verified',
         comment: { id: 'new' }
@@ -136,16 +142,18 @@ it('keeps the receipt if the visible reply addresses a different user', async ()
     })
 })
 
-it('reads back an interrupted write using the unique recent match', async () => {
+it('identifies the new comment after interruption even with identical recent content', async () => {
     const controller = new AbortController()
+    const previous = { ...comment('same'), abstime: time - 20 }
     const { client, calls } = setup(
-        detail(),
+        detail({ comments: [previous] }),
         () => {
             controller.abort()
             return jsonResponse({ code: 0 })
         },
         detail({
             comments: [
+                previous,
                 comment('new'),
                 comment('foreign', '20002'),
                 { ...comment('old'), abstime: time - 3600 }

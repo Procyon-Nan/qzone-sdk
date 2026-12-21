@@ -1,4 +1,6 @@
 import { QzoneNotFoundError } from '../errors.js'
+import { commentKey } from '../protocol/comment.js'
+import { toPostReference, type ProtocolPost } from '../protocol/types.js'
 import type { MutationReceipt } from '../protocol/payload.js'
 import { delay } from '../transport/abort.js'
 import type {
@@ -35,7 +37,7 @@ export function recentWrite(sentAt: number) {
 
 export function verifyComment(
     posts: PostOperations,
-    post: PostTarget,
+    target: ProtocolPost,
     expected: {
         authorId: string
         content: string
@@ -47,12 +49,15 @@ export function verifyComment(
 ) {
     const recent = recentWrite(expected.sentAt)
     const { authorId, content, threadRoot, replyToUserId, id } = expected
+    const post = toPostReference(target)
+    const existing = id ? undefined : new Set(target.comments.map(commentKey))
     function matches(comment: QzoneComment) {
         if (
             (id && comment.id !== id) ||
             comment.author.id !== authorId ||
             comment.content !== content ||
-            !recent(comment.createdAt)
+            !recent(comment.createdAt) ||
+            existing?.has(commentKey(comment))
         )
             return false
         if (!threadRoot) return comment.kind === 'comment'
