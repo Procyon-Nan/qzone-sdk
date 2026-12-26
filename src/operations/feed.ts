@@ -43,7 +43,7 @@ export class FeedOperations {
 
     async listFeeds(options: ListFeedsOptions): Promise<FeedPage> {
         const limit = normalizeLimit(options.limit)
-        const { scope, signal, cursor, userId } = options
+        const { scope, signal, cursor, userId, videos } = options
         const targetId = this.#targetId(scope, userId)
         throwIfAborted(signal)
         const context = `${scope}:${targetId}`
@@ -84,7 +84,9 @@ export class FeedOperations {
 
         const pending = items.splice(limit)
         return Object.freeze({
-            items: Object.freeze(items.map(toPublicPost)),
+            items: Object.freeze(
+                items.map((post) => toPublicPost(post, videos))
+            ),
             nextCursor:
                 pending.length || position
                     ? this.#cursors.create(context, {
@@ -111,7 +113,7 @@ export class FeedOperations {
             signal
         )
         return {
-            items: page.items.map(toPublicPost),
+            items: page.items.map((post) => toPublicPost(post)),
             nextCursor: page.nextCursor
         }
     }

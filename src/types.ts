@@ -23,6 +23,8 @@ interface QzoneMediaBase {
 /** 动态中的图片媒体。 */
 export interface QzoneImageMedia extends QzoneMediaBase {
     readonly kind: 'image'
+    /** 以封面模式读取时，标识视频封面。 */
+    readonly videoCover?: true
     readonly width?: number
     readonly height?: number
 }
@@ -110,6 +112,8 @@ export interface QzonePost extends PostReference {
 export type FeedScope = 'self' | 'profile' | 'friends'
 
 interface ListFeedsOptionsBase {
+    /** 仅返回视频的封面图，省略无封面的视频。 */
+    readonly videos?: 'cover'
     /** 返回动态数量，默认为 10，有效范围为 1–20。 */
     readonly limit?: number
     /** 上一页返回的不透明游标，只能在原客户端及原读取上下文中使用。 */
@@ -190,6 +194,8 @@ export type PostTarget = PostReference | QzonePost
 
 /** 动态详情读取参数。 */
 export interface GetPostOptions {
+    /** 仅返回视频的封面图，跳过播放地址查询。 */
+    readonly videos?: 'cover'
     /** 按需读取动态评论及回复；省略时只请求详情。 */
     readonly comments?: 'all'
     /** SDK 返回的动态或只包含公共标识的引用。 */

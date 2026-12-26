@@ -130,6 +130,11 @@ const detail = post ? await client.getPost({ post }) : null
 中继续使用。动态详情会优先复用同一实例中的列表缓存补全缺失字段，但公共
 结果不会暴露 QQ 空间内部动作参数。
 
+只展示视频封面时，给 `listFeeds()` 和 `getPost()` 传入 `videos: 'cover'`。
+返回的 `media` 在视频原位置提供带 `videoCover: true` 的图片，`url` 指向封面。
+没有封面的视频会被省略，普通图片和 GIF 保持原样。此模式下读取详情会跳过
+播放地址查询。省略该选项时，列表保留有直链的视频，详情按需查询缺失的直链。
+
 移动端返回的外链分享卡片通过可选字段 `post.share` 读取：
 
 ```ts

@@ -144,7 +144,17 @@ export function readLocator(post: PostReference) {
     throw new QzoneValidationError('动态定位引用无效')
 }
 
-export function toPublicPost(post: ProtocolPost): QzonePost {
+export function toPublicPost(post: ProtocolPost, videos?: 'cover'): QzonePost {
+    const media = post.media.flatMap<QzoneMedia>((item) => {
+        if (item.kind !== 'video') return item
+        if (videos !== 'cover') return item.url ? item : []
+        if (!item.previewUrl) return []
+        return Object.freeze({
+            kind: 'image',
+            url: item.previewUrl,
+            videoCover: true
+        })
+    })
     return Object.freeze({
         ...toPostReference(post),
         author: Object.freeze({
@@ -166,9 +176,7 @@ export function toPublicPost(post: ProtocolPost): QzonePost {
         likeCount: post.likeCount,
         commentCount: post.commentCount,
         liked: post.liked,
-        media: Object.freeze(
-            post.media.filter((m) => m.kind !== 'video' || m.url)
-        ),
+        media: Object.freeze(media),
         comments: post.comments,
         commentsComplete: post.commentsComplete
     })

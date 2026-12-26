@@ -323,14 +323,18 @@ it('waits for an issued read before clearing instance state on close', async () 
     expect(client.getSessionInfo().accountId).toBeNull()
 })
 
-it('resolves a player through the video index only when reading detail', async () => {
+it('looks up video playback only for default detail reads', async () => {
+    const photo = 'https://m.qpic.cn/photo.gif'
+    const cover = 'https://m.qpic.cn/cover.jpg'
     const clip = {
         ...row,
         pic: [
-            { url3: 'https://m.qpic.cn/photo.png' },
+            { url3: photo },
             {
                 video_info: {
                     vid: 'wanted',
+                    url1: 'https://example.test/small.mp4',
+                    coverurl: [{ url: cover }],
                     url3: 'https://cache.tv.qq.com/player.swf?v=wanted'
                 }
             }
@@ -339,6 +343,8 @@ it('resolves a player through the video index only when reading detail', async (
     const link = 'https://example.test/found.mp4'
     const { client, calls } = setup([
         indexPage([clip]),
+        indexPage([clip]),
+        jsonResponse(clip),
         jsonResponse(clip),
         jsonResponse({
             data: {
@@ -352,12 +358,21 @@ it('resolves a player through the video index only when reading detail', async (
     const page = await client.listFeeds({ scope: 'friends', limit: 1 })
     expect(page.items[0]!.media.map((m) => m.kind)).toEqual(['image'])
     expect(calls).toHaveLength(1)
-    const detail = await client.getPost({ post: target })
-    expect(detail.media.map((m) => m.url)).toEqual([
-        'https://m.qpic.cn/photo.png',
-        link
+    const preview = await client.listFeeds({
+        scope: 'friends',
+        videos: 'cover'
+    })
+    const post = preview.items[0]!
+    expect(post.media).toEqual([
+        { kind: 'image', url: photo },
+        { kind: 'image', url: cover, videoCover: true }
     ])
-    expect(new URL(calls[3]!.url).searchParams.get('start')).toBe('50')
+    const snapshot = await client.getPost({ post, videos: 'cover' })
+    expect(snapshot.media).toEqual(post.media)
+    expect(calls).toHaveLength(3)
+    const detail = await client.getPost({ post: target })
+    expect(detail.media.map((m) => m.url)).toEqual([photo, link])
+    expect(new URL(calls.at(-1)!.url).searchParams.get('start')).toBe('50')
 })
 
 it('only recommends p_skey for a legacy login refusal without that cookie', async () => {

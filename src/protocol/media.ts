@@ -126,14 +126,15 @@ export function parseMedia(
             result.push(Object.freeze(media))
         } else {
             const previous = result[index]!
-            if (
-                previous.kind !== 'video' ||
-                previous.url ||
-                media.kind !== 'video' ||
-                !media.url
-            )
-                return
-            result[index] = Object.freeze({ ...previous, ...media })
+            if (previous.kind !== 'video' || media.kind !== 'video') return
+            if (!previous.url && media.url) {
+                result[index] = Object.freeze({ ...previous, ...media })
+            } else if (!previous.previewUrl && media.previewUrl) {
+                result[index] = Object.freeze({
+                    ...previous,
+                    previewUrl: media.previewUrl
+                })
+            }
         }
         seenSources.add(sourceKey)
     }
@@ -144,7 +145,6 @@ export function parseMedia(
             asRecord(record.video_info ?? record.videoInfo) ??
             (toInteger(record.videoflag) ? asRecord(record.videodata) : null)
         let url: string
-        let previewUrl: string
         if (info) {
             url = playbackSource(info, VIDEO_SOURCE_KEYS)
             if (!url) {
@@ -152,20 +152,13 @@ export function parseMedia(
                 if (alternate && isVideoFile(new URL(alternate).pathname))
                     url = alternate
             }
-            previewUrl =
-                photoVariantUrl(info.url1) ||
-                variantUrl(info.coverurl) ||
-                imageSource(record)
         } else if ('videourl' in record || 'videourls' in record) {
             url = playbackSource(record)
-            previewUrl = variantUrl(record.coverurl)
         } else if (
             'video_id' in record &&
             ('url3' in record || 'url1' in record || 'pic_url' in record)
         ) {
             url = normalizeRemoteUrl(record.url3)
-            previewUrl =
-                photoVariantUrl(record.pic_url) || photoVariantUrl(record.url1)
         } else {
             return false
         }
@@ -182,7 +175,8 @@ export function parseMedia(
                 'videoid'
             ])
         )
-        if (!url && !id) return true
+        const previewUrl = videoCover(metadata, url, info ? record : null)
+        if (!url && !id && !previewUrl) return true
         if (url && isVideoPlayer(url)) {
             if (!id) return true
             const playerId = videoPlayerId(url)
@@ -202,7 +196,7 @@ export function parseMedia(
                 ...(previewUrl ? { previewUrl } : {}),
                 ...(durationMs > 0 ? { durationMs } : {})
             },
-            id
+            id || (url ? undefined : previewUrl)
         )
         return true
     }
@@ -338,10 +332,23 @@ function variantTable(
     return Array.isArray(value) ? value : asRecord(value)
 }
 
-function variantUrl(variants: unknown): string {
-    for (const item of Object.values(variantTable(variants) ?? {})) {
-        const url = normalizeRemoteUrl(asRecord(item)?.url)
-        if (url) return url
+function videoCover(
+    video: ProtocolRecord,
+    playback: string,
+    photo: ProtocolRecord | null
+): string {
+    const variants = Object.values(variantTable(video.coverurl) ?? {})
+    const candidates = [
+        video.pic_url,
+        video.url1,
+        ...variants,
+        photo && imageSource(photo)
+    ]
+    for (const candidate of candidates) {
+        const url = photoVariantUrl(candidate)
+        if (!url || url === playback) continue
+        if (!isVideoFile(new URL(url).pathname) && !isVideoPlayer(url))
+            return url
     }
     return ''
 }

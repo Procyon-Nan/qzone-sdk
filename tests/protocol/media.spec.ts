@@ -86,14 +86,17 @@ it('keeps each video with its own cover, ignoring additional renditions', () => 
                     videourl: '',
                     coverurl: [{ url: COVER + '?other' }],
                     url: COVER
-                }
+                },
+                { video_id: 'split', url3: CLIP + '?split' },
+                { video_id: 'split', pic_url: CLIP, url1: COVER + '?split' }
             ]
         },
         TARGET
     )
     expect(videos).toMatchObject([
         { kind: 'video', url: CLIP, previewUrl: COVER },
-        { kind: 'video', id: 'other', url: '', previewUrl: COVER + '?other' }
+        { kind: 'video', id: 'other', url: '', previewUrl: COVER + '?other' },
+        { kind: 'video', url: CLIP + '?split', previewUrl: COVER + '?split' }
     ])
 })
 

@@ -37,6 +37,7 @@ export class PostOperations {
 
     async getPost({
         post,
+        videos,
         comments,
         signal
     }: GetPostOptions): Promise<QzonePost> {
@@ -45,6 +46,7 @@ export class PostOperations {
             comments === 'all'
                 ? await this.withComments(detail, signal)
                 : detail
+        if (videos === 'cover') return toPublicPost(snapshot, videos)
         return this.#withVideoUrls(snapshot, signal)
     }
 
