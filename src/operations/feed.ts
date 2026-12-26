@@ -33,6 +33,7 @@ interface FeedState {
 
 export class FeedOperations {
     readonly #cursors = new CursorStore<FeedState>()
+    homeReadSinceScan = false
 
     constructor(
         private readonly session: SessionState,
@@ -57,12 +58,14 @@ export class FeedOperations {
             position && items.length < limit && round < MAX_PAGE_ROUNDS;
             round++
         ) {
-            const page = await this.#fetchPage(
-                position,
-                scope,
-                targetId,
-                signal
-            )
+            let page
+            try {
+                page = await this.#fetchPage(position, scope, targetId, signal)
+            } finally {
+                // 首页响应解析失败时也要补查，避免未读计数已被清除。
+                if (position.source === 'feed.index' && !position.backendCursor)
+                    this.homeReadSinceScan = true
+            }
             const before = items.length
             for (const post of page.items) {
                 const identity = postIdentity(post)
@@ -99,6 +102,8 @@ export class FeedOperations {
         position: BackendPosition | undefined,
         signal: AbortSignal
     ) {
+        // 开始新一轮扫描时消费标记，保留并发浏览或跨轮续页期间的新标记。
+        if (!position) this.homeReadSinceScan = false
         const page = await this.#fetchPage(
             position ?? initialPosition('friends', DEFAULT_FEED_LIMIT),
             'friends',

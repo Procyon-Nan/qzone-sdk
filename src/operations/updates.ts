@@ -106,13 +106,14 @@ export class UpdateOperations {
         this.#controller = controller
         try {
             while (!signal.aborted) {
+                const friendsDue = friends.due || this.feeds.homeReadSinceScan
                 const checkCounts =
-                    (this.#friends && !friends.due) ||
+                    (this.#friends && !friendsDue) ||
                     (this.#interactions && !notifications.due)
                 const counts = checkCounts
                     ? await this.read.updateCounts(signal).catch(report)
                     : undefined
-                if (this.#friends && (friends.due || counts?.friendPosts))
+                if (this.#friends && (friendsDue || counts?.friendPosts))
                     await refresh(friends)
                 if (
                     this.#interactions &&

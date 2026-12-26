@@ -43,6 +43,7 @@ afterEach(() => vi.useRealTimers())
 it('reconciles across pages without replaying old, duplicate or own posts', async () => {
     vi.useFakeTimers()
     const old = post('old')
+    const latest = indexPage([post('new', 3), old])
     const { client, calls } = setup([
         indexPage([old], 'baseline'),
         jsonResponse({
@@ -54,7 +55,11 @@ it('reconciles across pages without replaying old, duplicate or own posts', asyn
             data: feedPage([post('b', 1), post('a'), old, post('old-2')])
         }),
         counts(1, 0),
-        indexPage([post('b', 1), old])
+        indexPage([post('b', 1), old]),
+        latest,
+        latest,
+        latest,
+        counts(0, 0)
     ])
     const ids: string[] = []
     const off = client.on('friend-post', ({ post }) => {
@@ -69,6 +74,13 @@ it('reconciles across pages without replaying old, duplicate or own posts', asyn
     expect(ids).toEqual([])
     await vi.advanceTimersByTimeAsync(200)
     expect(ids).toEqual(['a', 'b'])
+    // 两次手动浏览消耗未读数，下一轮只补查一次，随后恢复计数检查。
+    await client.listFeeds({ scope: 'friends' })
+    await client.listFeeds({ scope: 'friends' })
+    expect(ids).toEqual(['a', 'b'])
+    await vi.advanceTimersByTimeAsync(200)
+    expect(ids).toEqual(['a', 'b', 'new'])
+    expect(new URL(calls.at(-1)!.url).pathname).toBe('/feeds/mfeeds_get_count')
     off()
     await running
     await client.close()
